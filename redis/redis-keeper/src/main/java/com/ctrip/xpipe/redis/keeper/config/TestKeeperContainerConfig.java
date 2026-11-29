@@ -29,6 +29,9 @@ public class TestKeeperContainerConfig implements KeeperContainerConfig{
 	private long ioHealthStateIdleSeconds = DEFAULT_IO_HEALTH_STATE_IDLE_SEC;
 	private String ioHealthDisabledRules = "";
 	private boolean ioHealthRecoveredPendingAutoRecover = DEFAULT_IO_HEALTH_RECOVERED_PENDING_AUTO_RECOVER;
+	private int ioHealthPublishRatePerSecond = DEFAULT_IO_HEALTH_PUBLISH_RATE_PER_SECOND;
+	private int ioHealthPublishActiveDownMaxSeconds = DEFAULT_IO_HEALTH_PUBLISH_ACTIVE_DOWN_MAX_SECONDS;
+	private boolean ioHealthCheckStartJitter = DEFAULT_IO_HEALTH_CHECK_START_JITTER;
 	
 	public TestKeeperContainerConfig(String replicationStoreDir) {
 		this.replicationStoreDir = replicationStoreDir;
@@ -229,6 +232,36 @@ public class TestKeeperContainerConfig implements KeeperContainerConfig{
 	public TestKeeperContainerConfig setIoHealthRecoveredPendingAutoRecover(
 			boolean value) {
 		this.ioHealthRecoveredPendingAutoRecover = value;
+		return this;
+	}
+
+	@Override
+	public int ioHealthPublishRatePerSecond() {
+		return ioHealthPublishRatePerSecond;
+	}
+
+	public TestKeeperContainerConfig setIoHealthPublishRatePerSecond(int ioHealthPublishRatePerSecond) {
+		this.ioHealthPublishRatePerSecond = ioHealthPublishRatePerSecond;
+		return this;
+	}
+
+	@Override
+	public int ioHealthPublishActiveDownMaxSeconds() {
+		return ioHealthPublishActiveDownMaxSeconds;
+	}
+
+	public TestKeeperContainerConfig setIoHealthPublishActiveDownMaxSeconds(int seconds) {
+		this.ioHealthPublishActiveDownMaxSeconds = seconds;
+		return this;
+	}
+
+	@Override
+	public boolean ioHealthCheckStartJitter() {
+		return ioHealthCheckStartJitter;
+	}
+
+	public TestKeeperContainerConfig setIoHealthCheckStartJitter(boolean ioHealthCheckStartJitter) {
+		this.ioHealthCheckStartJitter = ioHealthCheckStartJitter;
 		return this;
 	}
 

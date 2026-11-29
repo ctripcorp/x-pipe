@@ -198,6 +198,8 @@
                 </div>
                 <div class="alert alert-success" ng-if="!recoverTfsResult.completed">
                     重置健康状态会让所选逻辑 BU 的 TFS KeeperContainer 把 RECOVERED_PENDING 的 Keeper 恢复为 HEALTHY（已是 HEALTHY 的不变，DOWN / SICK 会被拒绝）。不修改 Priority：Priority 为 0 时恢复后 TFS 仍保持 backup。
+                    <br>Priority 为 - 时，恢复后的 TFS Keeper 会重新参与选举并可能接管 active，建议先强切 BM，确认 TFS 健康后再强切恢复。
+                    <br>KeeperContainer 开启分批发布时，成功表示已受理，Keeper 会分批生效，可通过「刷新容器状态」查看进度（Pending 逐步归零）。
                 </div>
                 <div class="row logical-bu-operation-summary" ng-if="recoverTfsResult.completed">
                     <div class="col-sm-6">

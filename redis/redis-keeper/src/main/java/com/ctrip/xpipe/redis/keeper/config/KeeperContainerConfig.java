@@ -54,6 +54,22 @@ public interface KeeperContainerConfig {
     long DEFAULT_IO_HEALTH_PROBE_WINDOW_SEC = 15L;
     String KEY_IO_HEALTH_RECOVERED_PENDING_AUTO_RECOVER = "io.health.recovered.pending.auto.recover";
     boolean DEFAULT_IO_HEALTH_RECOVERED_PENDING_AUTO_RECOVER = false;
+    /**
+     * Health publications to zk per second for this container, apart from an active keeper going DOWN
+     * (always immediate). Deferred ones are published on later checks. {@code <= 0}: no limit.
+     */
+    String KEY_IO_HEALTH_PUBLISH_RATE_PER_SECOND = "io.health.publish.rate.per.second";
+    int DEFAULT_IO_HEALTH_PUBLISH_RATE_PER_SECOND = 0;
+    /**
+     * Spread a wave of active keepers going DOWN over at most this many seconds: each check publishes
+     * {@code ceil(remaining / checks left before the deadline)}, so the wave lands by the deadline whatever the
+     * keeper count. {@code <= 0}: publish them all at once.
+     */
+    String KEY_IO_HEALTH_PUBLISH_ACTIVE_DOWN_MAX_SECONDS = "io.health.publish.active.down.max.seconds";
+    int DEFAULT_IO_HEALTH_PUBLISH_ACTIVE_DOWN_MAX_SECONDS = 0;
+    /** Delay the first health check by a random part of one interval, so containers do not tick together. */
+    String KEY_IO_HEALTH_CHECK_START_JITTER = "io.health.check.start.jitter";
+    boolean DEFAULT_IO_HEALTH_CHECK_START_JITTER = true;
 
     String getReplicationStoreDir();
 
@@ -120,5 +136,11 @@ public interface KeeperContainerConfig {
     long ioHealthProbeWindowSeconds();
 
     boolean ioHealthRecoveredPendingAutoRecover();
+
+    int ioHealthPublishRatePerSecond();
+
+    int ioHealthPublishActiveDownMaxSeconds();
+
+    boolean ioHealthCheckStartJitter();
 
 }

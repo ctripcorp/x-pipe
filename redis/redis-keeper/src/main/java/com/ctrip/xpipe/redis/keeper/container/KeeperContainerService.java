@@ -122,9 +122,12 @@ public class KeeperContainerService extends AbstractLifecycle implements TopElem
     @Override
     public void update(Object args, Observable source) {
         if (source instanceof TfsHealthChecker) {
-            // payload is the replId; every keeper publishes its own latch node, not just the leader
+            // payload is the replId; every keeper publishes its own latch node, not just the leader.
+            // No resetThrottled here: publishing is a plain setData, paced by the checker's own budget, and the
+            // state machine already damps flapping (DOWN parks in RECOVERED_PENDING, SICK is never published).
+            // The 600s reset interval used to delay even an active keeper's DOWN by up to ten minutes.
             RedisKeeperServer keeper = redisKeeperServers.get((String) args);
-            if (keeper == null || resetThrottled(keeper)) {
+            if (keeper == null) {
                 return;
             }
             logger.info("[tfs_health][{}] publish election data, healthState={}",
@@ -278,7 +281,14 @@ public class KeeperContainerService extends AbstractLifecycle implements TopElem
                     new ErrorMessage<>(KeeperContainerErrorCode.INTERNAL_EXCEPTION,
                             String.format("Recover health for %s rejected in state %s", replId, state)), null);
         }
-        // Manual recovery bypasses reset throttling. A failed publication remains pending in the checker.
+        if (!tfsHealthChecker.publishUnlimited()) {
+            // Accepted: the health checker publishes HEALTHY in batches within the container's publish budget,
+            // so a bulk recovery does not re-elect thousands of shards at once.
+            logger.info("[recoverHealthState][{}] accepted, published by the health checker in batches", replId);
+            return;
+        }
+        // Unlimited: publish right away. A failed publication remains pending in the checker.
+        tfsHealthChecker.markPublishing(keeperServer);
         if (!keeperServer.publishElectionData()) {
             throw new RedisKeeperRuntimeException(
                     new ErrorMessage<>(KeeperContainerErrorCode.INTERNAL_EXCEPTION,

@@ -7,7 +7,9 @@ import com.ctrip.xpipe.metric.MetricProxy;
 import com.ctrip.xpipe.observer.AbstractLifecycleObservable;
 import com.ctrip.xpipe.redis.core.entity.KeeperMeta;
 import com.ctrip.xpipe.redis.core.meta.HealthState;
+import com.ctrip.xpipe.redis.core.meta.KeeperState;
 import com.ctrip.xpipe.redis.keeper.RedisKeeperServer;
+import com.ctrip.xpipe.redis.keeper.RedisKeeperServerState;
 import com.ctrip.xpipe.redis.keeper.config.KeeperContainerConfig;
 import com.ctrip.xpipe.redis.keeper.health.rule.IoHealthSettings;
 import com.ctrip.xpipe.redis.keeper.health.rule.IoRuleEvaluator;
@@ -19,14 +21,18 @@ import com.ctrip.xpipe.utils.job.DynamicDelayPeriodTask;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -74,7 +80,11 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
         this.group = nullToEmpty(safeFoundationValue(FoundationService.DEFAULT::getGroupId));
         String name = getClass().getSimpleName();
         this.scheduled = Executors.newScheduledThreadPool(1, XpipeThreadFactory.create(name));
+        // random phase in the first interval: containers hit by the same TFS incident do not publish in lockstep
         this.checkTask = new DynamicDelayPeriodTask(name + "-check", this::check,
+                () -> config.ioHealthCheckStartJitter()
+                        ? ThreadLocalRandom.current().nextLong(Math.max(1L, config.ioHealthCheckIntervalMill()))
+                        : 0L,
                 config::ioHealthCheckIntervalMill, scheduled);
         this.metricTask = new DynamicDelayPeriodTask(name + "-metric", this::reportMetric,
                 config::ioHealthMetricIntervalMill, scheduled);
@@ -106,7 +116,10 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
 
     /**
      * Operator recovery gate: only RECOVERED_PENDING may re-enter HEALTHY; HEALTHY is idempotent.
-     * The caller publishes the mutated KeeperMeta and acknowledges it through {@link #onElectionReset(String)}.
+     * Only the decided state changes here. The keeper meta (what {@code /keepers} shows and what the latch
+     * node carries) follows when the change is actually published: right away through
+     * {@link #markPublishing} when publishing is unlimited, otherwise by a later {@link #check()} within the
+     * publish budget.
      */
     public synchronized boolean recoverToHealthy(RedisKeeperServer keeper) {
         String tenant = tenantOf(keeper);
@@ -121,16 +134,27 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
         }
 
         if (current == HealthState.RECOVERED_PENDING) {
-            // Preserve what zk is expected to hold so a failed direct publication is retried next tick.
+            // Preserve what zk is expected to hold so the HEALTHY publication is retried until it lands.
             publishedStates.putIfAbsent(tenant, current);
         }
         states.put(tenant, HealthState.HEALTHY);
-        KeeperMeta meta = keeper.getCurrentKeeperMeta();
-        if (meta != null) {
-            meta.setHealthState(HealthState.HEALTHY.name());
-        }
         logger.info("[recoverToHealthy][{}]{} -> HEALTHY", tenant, current);
         return true;
+    }
+
+    /** No publish budget configured: callers may publish right away. */
+    public boolean publishUnlimited() {
+        return config.ioHealthPublishRatePerSecond() <= 0;
+    }
+
+    /** Write the decided state onto the keeper meta just before it is published. */
+    public synchronized void markPublishing(RedisKeeperServer keeper) {
+        String tenant = tenantOf(keeper);
+        HealthState decided = tenant == null ? null : states.get(tenant);
+        KeeperMeta meta = keeper.getCurrentKeeperMeta();
+        if (decided != null && meta != null) {
+            meta.setHealthState(decided.name());
+        }
     }
 
     public void check() {
@@ -160,6 +184,7 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
         }
 
         Set<String> seen = new HashSet<>();
+        List<Pending> pendings = new ArrayList<>();
         for (RedisKeeperServer keeper : keepers.get()) {
             String tenant = tenantOf(keeper);
             if (tenant == null || !seen.add(tenant)) {
@@ -172,13 +197,156 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
                 states.put(tenant, next);
                 logger.info("[check][{}]{} -> {}", tenant, current, next);
             }
-            // publish whenever zk lags the decided state, so a throttled/failed reset self-heals here
+            // publish whenever zk lags the decided state, so a throttled/failed publication self-heals here
             if (shouldPublish(next, publishedStates.get(tenant))) {
-                onChange(keeper, tenant, next);
+                pendings.add(new Pending(keeper, tenant, next, urgency(keeper, next)));
             }
         }
+        publish(pendings, nowNanos);
         states.keySet().retainAll(seen);
         publishedStates.keySet().retainAll(seen);
+    }
+
+    /**
+     * Urgency order. Active keepers going DOWN form a "wave" paced to finish by a deadline (or all at once);
+     * everything else goes within the per-container budget. A deferred one is not touched (meta keeps the
+     * published state), so the next check finds zk still lagging and offers it again.
+     */
+    private void publish(List<Pending> pendings, long nowNanos) {
+        int activeDown = 0;
+        for (Pending p : pendings) {
+            if (p.urgency == URGENCY_ACTIVE_DOWN) {
+                activeDown++;
+            }
+        }
+        int activeDownQuota = activeDownQuota(activeDown, nowNanos);
+        if (pendings.isEmpty()) {
+            return;
+        }
+        pendings.sort(Comparator.comparingInt(p -> p.urgency));
+        refillBudget(nowNanos);
+        int deferred = 0;
+        int activeDownPublished = 0;
+        for (Pending p : pendings) {
+            boolean publish;
+            if (p.urgency == URGENCY_ACTIVE_DOWN) {
+                publish = activeDownPublished < activeDownQuota;
+                if (publish) {
+                    activeDownPublished++;
+                }
+            } else {
+                publish = takeBudget();
+            }
+            if (publish) {
+                onChange(p.keeper, p.tenant, p.next);
+            } else {
+                deferred++;
+            }
+        }
+        if (deferred > 0) {
+            logger.info("[publish][deferred]{} of {}, activeDown {}/{}, rate {}/s", deferred, pendings.size(),
+                    activeDownPublished, activeDown, config.ioHealthPublishRatePerSecond());
+        }
+    }
+
+    // ---- active DOWN wave: paced to finish by a deadline ----
+
+    private long activeDownDeadlineNanos = Long.MIN_VALUE;
+
+    /**
+     * How many active-DOWN publications this check may make. The first check of a wave fixes the deadline
+     * (now + max seconds); every check then publishes {@code ceil(remaining / checks left)}, so the wave ends by
+     * the deadline even when more keepers join it midway. Checks running late only make earlier batches bigger.
+     */
+    private int activeDownQuota(int remaining, long nowNanos) {
+        if (remaining == 0) {
+            activeDownDeadlineNanos = Long.MIN_VALUE;   // wave over
+            return 0;
+        }
+        int maxSeconds = config.ioHealthPublishActiveDownMaxSeconds();
+        if (maxSeconds <= 0) {
+            return remaining;
+        }
+        if (activeDownDeadlineNanos == Long.MIN_VALUE) {
+            activeDownDeadlineNanos = nowNanos + TimeUnit.SECONDS.toNanos(maxSeconds);
+            logger.info("[publish][active down wave]{} keepers, within {}s", remaining, maxSeconds);
+        }
+        long intervalNanos = TimeUnit.MILLISECONDS.toNanos(Math.max(1L, config.ioHealthCheckIntervalMill()));
+        long left = activeDownDeadlineNanos - nowNanos;
+        long checksLeft = left <= 0 ? 1 : left / intervalNanos + 1;
+        return (int) ((remaining + checksLeft - 1) / checksLeft);
+    }
+
+    static final int URGENCY_ACTIVE_DOWN = 0;
+    static final int URGENCY_BACKUP_DOWN = 1;
+    static final int URGENCY_RECOVERED_PENDING = 2;
+    static final int URGENCY_HEALTHY = 3;
+
+    private static int urgency(RedisKeeperServer keeper, HealthState next) {
+        switch (next) {
+            case DOWN:
+                return isActive(keeper) ? URGENCY_ACTIVE_DOWN : URGENCY_BACKUP_DOWN;
+            case RECOVERED_PENDING:
+                return URGENCY_RECOVERED_PENDING;
+            default:
+                return URGENCY_HEALTHY;
+        }
+    }
+
+    private static boolean isActive(RedisKeeperServer keeper) {
+        try {
+            RedisKeeperServerState state = keeper.getRedisKeeperServerState();
+            KeeperState keeperState = state == null ? null : state.keeperState();
+            return keeperState != null && keeperState.isActive();
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
+    // ---- per-container publish budget (token bucket refilled on each check) ----
+
+    private double budget;
+    private long budgetRefilledNanos = Long.MIN_VALUE;
+
+    /** Tokens accrue at the configured rate, capped at one check interval worth. */
+    private void refillBudget(long nowNanos) {
+        int rate = config.ioHealthPublishRatePerSecond();
+        if (rate <= 0) {
+            return;
+        }
+        double cap = Math.max(1d, rate * config.ioHealthCheckIntervalMill() / 1000d);
+        if (budgetRefilledNanos == Long.MIN_VALUE) {
+            budget = cap;
+        } else {
+            double elapsedSeconds = Math.max(0L, nowNanos - budgetRefilledNanos) / 1_000_000_000d;
+            budget = Math.min(cap, budget + rate * elapsedSeconds);
+        }
+        budgetRefilledNanos = nowNanos;
+    }
+
+    private boolean takeBudget() {
+        if (config.ioHealthPublishRatePerSecond() <= 0) {
+            return true;
+        }
+        if (budget >= 1d) {
+            budget -= 1d;
+            return true;
+        }
+        return false;
+    }
+
+    private static final class Pending {
+        final RedisKeeperServer keeper;
+        final String tenant;
+        final HealthState next;
+        final int urgency;
+
+        Pending(RedisKeeperServer keeper, String tenant, HealthState next, int urgency) {
+            this.keeper = keeper;
+            this.tenant = tenant;
+            this.next = next;
+            this.urgency = urgency;
+        }
     }
 
     private static boolean shouldPublish(HealthState next, HealthState published) {

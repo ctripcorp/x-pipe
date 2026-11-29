@@ -281,14 +281,38 @@ public class KeeperContainerServiceTest extends AbstractTest {
         when(lifecycleState.isStarted()).thenReturn(true);
         when(redisKeeperServer.isTfsMode()).thenReturn(true);
         when(checker.recoverToHealthy(redisKeeperServer)).thenReturn(true);
+        when(checker.publishUnlimited()).thenReturn(true);
         when(redisKeeperServer.publishElectionData()).thenReturn(true);
 
         keeperContainerService.recoverHealthState(replId);
 
         verify(checker).recoverToHealthy(redisKeeperServer);
+        verify(checker).markPublishing(redisKeeperServer);
         verify(redisKeeperServer).publishElectionData();
         verify(checker).onElectionReset(replId.toString());
         verify(redisKeeperServer, never()).resetElection();
+    }
+
+    /** With a publish budget the recovery is only accepted; the health checker publishes it in batches. */
+    @Test
+    public void testRecoverTfsHealthIsDeferredToCheckerWhenRateLimited() {
+        ReplId replId = ReplId.from(1L);
+        TfsHealthChecker checker = mock(TfsHealthChecker.class);
+        LifecycleState lifecycleState = mock(LifecycleState.class);
+        keeperContainerService.setRedisKeeperServers(Collections.singletonMap(replId.toString(), redisKeeperServer));
+        ReflectionTestUtils.setField(keeperContainerService, "tfsHealthChecker", checker);
+        when(redisKeeperServer.getLifecycleState()).thenReturn(lifecycleState);
+        when(lifecycleState.isStarted()).thenReturn(true);
+        when(redisKeeperServer.isTfsMode()).thenReturn(true);
+        when(checker.recoverToHealthy(redisKeeperServer)).thenReturn(true);
+        when(checker.publishUnlimited()).thenReturn(false);
+
+        keeperContainerService.recoverHealthState(replId);
+
+        verify(checker).recoverToHealthy(redisKeeperServer);
+        verify(checker, never()).markPublishing(redisKeeperServer);
+        verify(redisKeeperServer, never()).publishElectionData();
+        verify(checker, never()).onElectionReset(replId.toString());
     }
 
     /** A backup keeper must publish its own health state too, or the metaserver could promote it. */
@@ -309,16 +333,22 @@ public class KeeperContainerServiceTest extends AbstractTest {
     }
 
     @Test
-    public void testTfsHealthSkipsUnknownKeeperAndThrottledPublish() {
+    public void testTfsHealthSkipsUnknownKeeperButIgnoresResetInterval() {
         keeperContainerService.setRedisKeeperServers(Collections.singletonMap("repl_1", redisKeeperServer));
         keeperContainerService.update("repl_2", mock(TfsHealthChecker.class));
         verify(redisKeeperServer, never()).publishElectionData();
 
+        // published a moment ago: the reset interval must not hold back a health publication
+        // (it used to delay an active keeper's DOWN by up to ten minutes)
         when(redisKeeperServer.isLeader()).thenReturn(false);
         when(redisKeeperServer.getLastElectionResetTime()).thenReturn(System.currentTimeMillis() / 1000);
-        keeperContainerService.update("repl_1", mock(TfsHealthChecker.class));
-        verify(redisKeeperServer, never()).publishElectionData();
+        when(redisKeeperServer.publishElectionData()).thenReturn(true);
+        TfsHealthChecker checker = mock(TfsHealthChecker.class);
+        ReflectionTestUtils.setField(keeperContainerService, "tfsHealthChecker", checker);
+        keeperContainerService.update("repl_1", checker);
+        verify(redisKeeperServer, times(1)).publishElectionData();
         verify(redisKeeperServer, never()).resetElection();
+        verify(checker).onElectionReset("repl_1");
     }
 
 }
