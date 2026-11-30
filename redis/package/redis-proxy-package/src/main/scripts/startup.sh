@@ -85,6 +85,21 @@ function changePort(){
         sed -i 's/JAVA_OPTS="/JAVA_OPTS="-Dserver.port='$port' /'  $conf
     fi
 }
+function isContainer(){
+    # Captain 容器里有平台注入的 CDOS_* 环境变量和 /opt/container 目录，VM 上都没有
+    [[ -n "$CDOS_CPUS" || -d /opt/container ]]
+}
+function setProperty(){
+    file=$1
+    key=$2
+    value=$3
+    keyRegex=${key//./[.]}
+    if grep -q "^[[:space:]]*${keyRegex}[[:space:]]*=" "$file"; then
+        sed -i "s/^[[:space:]]*${keyRegex}[[:space:]]*=.*/${key} = ${value}/" "$file"
+    else
+        echo "${key} = ${value}" >> "$file"
+    fi
+}
 function getCurrentRealPath(){
     source="${BASH_SOURCE[0]}"
     while [ -h "$source" ]; do # resolve $source until the file is no longer a symlink
@@ -134,6 +149,15 @@ echo log:$LOG_DIR
 #make sure log right
 changeAndMakeLogDir $FULL_DIR $LOG_DIR
 changePort $FULL_DIR/../$SERVICE_NAME.conf $SERVER_PORT
+
+# 包内 xpipe.properties 的 80/443 给 VM 用；容器不开放 80/443，改成 8070/8443。
+# /opt/data/100013684/xpipe.properties 优先级高于包内配置，它如果配了端口，会覆盖这里的改动。
+XPIPE_PROPERTIES=$FULL_DIR/../config/xpipe.properties
+if isContainer; then
+    setProperty $XPIPE_PROPERTIES proxy.frontend.tcp.port 8070
+    setProperty $XPIPE_PROPERTIES proxy.frontend.tls.port 8443
+    echo "container detected, proxy ports:" `grep '^proxy\.frontend\.' $XPIPE_PROPERTIES`
+fi
 
 #get total memory
 ENV=`getEnv`
