@@ -19,6 +19,7 @@ import org.junit.runners.Suite;
         KeeperRdbNotContinueTest.class,
         KeeperXfullResyncLostTest.class,
         KeeperXsyncV2IndexTest.class,
+        KeeperMasterSwitchLeadSeekTest.class,
 })
 public class AllXsyncTest {
 }
