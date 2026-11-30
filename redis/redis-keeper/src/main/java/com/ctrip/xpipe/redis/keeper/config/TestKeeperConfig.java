@@ -3,6 +3,9 @@ package com.ctrip.xpipe.redis.keeper.config;
 import com.ctrip.xpipe.redis.core.config.AbstractCoreConfig;
 import com.ctrip.xpipe.redis.keeper.store.DefaultCommandStore;
 
+import java.util.Collections;
+import java.util.Set;
+
 import static com.ctrip.xpipe.redis.core.protocal.GapAllowedSync.DEFAULT_XSYNC_MAXGAP;
 import static com.ctrip.xpipe.redis.core.protocal.GapAllowedSync.DEFAULT_XSYNC_MAXGAP_CROSSREGION;
 
@@ -361,6 +364,11 @@ public class TestKeeperConfig extends AbstractCoreConfig implements KeeperConfig
 	@Override
 	public boolean stopWriteCk() {
 		return false;
+	}
+
+	@Override
+	public Set<String> getCkSkipDcs() {
+		return Collections.emptySet();
 	}
 
 	@Override

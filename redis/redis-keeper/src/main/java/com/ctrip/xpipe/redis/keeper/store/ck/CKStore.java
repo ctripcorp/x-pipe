@@ -1,5 +1,6 @@
 package com.ctrip.xpipe.redis.keeper.store.ck;
 
+import com.ctrip.xpipe.api.foundation.FoundationService;
 import com.ctrip.xpipe.api.kafka.GtidKeyItem;
 import com.ctrip.xpipe.api.kafka.KafkaService;
 import com.ctrip.xpipe.config.ConfigKeyListener;
@@ -20,6 +21,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -68,6 +70,9 @@ public class CKStore implements Keeperable {
     private volatile boolean isReady;
     private ConfigKeyListener configKeyListener;
 
+    // 当前机房在 keeper.ck.skip.dcs 中（如没有 kafka）：不启动、不发送，也不初始化 KafkaService
+    private volatile boolean skipDc;
+
     public CKStore(ReplId replId, RedisOpParser redisOpParser, String address, KeeperConfig keeperConfig) {
         this.replId = replId != null ? replId.id() : -1;
         this.redisOpParser = redisOpParser;
@@ -78,6 +83,11 @@ public class CKStore implements Keeperable {
     // ========== 启动与停止 ==========
 
     public void start() {
+        if (isSkipDc()) {
+            skipDc = true;
+            logger.info("[start][skip] current dc {} in {}, ck disabled", FoundationService.DEFAULT.getDataCenter(), KeeperConfig.KEY_CK_SKIP_DCS);
+            return;
+        }
         if(ckStarted.compareAndSet(false,true)) {
             metricProxy = MetricProxy.DEFAULT;
             kafkaService = KafkaService.DEFAULT;
@@ -228,6 +238,7 @@ public class CKStore implements Keeperable {
 
 
     public void sendPayloads(List<RedisOpItem> redisOpItems) {
+        if (skipDc) return;
         if (checkStopWriteCk()) return;
         MessageEvent event = new MessageEvent();
         event.setRedisOpItem(new RedisOpMultiItem(redisOpItems));
@@ -254,6 +265,27 @@ public class CKStore implements Keeperable {
 
     public boolean checkStopWriteCk() {
         return !isReady || keeperConfig.stopWriteCk();
+    }
+
+    private boolean isSkipDc() {
+        String currentDc = FoundationService.DEFAULT.getDataCenter();
+        if (StringUtil.isEmpty(currentDc) || keeperConfig == null) {
+            return false;
+        }
+        Set<String> skipDcs = keeperConfig.getCkSkipDcs();
+        if (skipDcs == null) {
+            return false;
+        }
+        for (String dc : skipDcs) {
+            if (currentDc.equalsIgnoreCase(dc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean isCkSkipped() {
+        return skipDc;
     }
 
     // ------ 事务处理 ------
