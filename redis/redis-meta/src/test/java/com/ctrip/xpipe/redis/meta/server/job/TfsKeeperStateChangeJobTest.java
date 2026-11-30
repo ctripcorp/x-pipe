@@ -281,10 +281,10 @@ public class TfsKeeperStateChangeJobTest extends AbstractMetaServerTest {
     @Test
     public void testMultipleTargetPrepareTfsReleasedBeforeActiveAndBackup() throws Exception {
         callOrder.clear();
-        KeeperMeta bm = keeper("127.0.0.1", 7081, 1L, true).setPriority(1);
-        KeeperMeta slotTfs = keeper("127.0.0.1", 7082, 2L, false).setPriority(3);
-        KeeperMeta prepareTfs1 = keeper("127.0.0.1", 7083, 3L, false).setPriority(1);
-        KeeperMeta prepareTfs2 = keeper("127.0.0.1", 7084, 4L, false).setPriority(1);
+        KeeperMeta bm = keeper("127.0.0.1", randomPort(), 1L, true).setPriority(1);
+        KeeperMeta slotTfs = keeper("127.0.0.1", randomPort(), 2L, false).setPriority(3);
+        KeeperMeta prepareTfs1 = keeper("127.0.0.1", randomPort(), 3L, false).setPriority(1);
+        KeeperMeta prepareTfs2 = keeper("127.0.0.1", randomPort(), 4L, false).setPriority(1);
         List<KeeperMeta> keepers = new LinkedList<>();
         keepers.add(bm);
         keepers.add(slotTfs);
