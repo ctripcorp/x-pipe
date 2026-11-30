@@ -24,7 +24,7 @@ CREATE TABLE `AZ_GROUP_TBL` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_name_deleted` (`name`,`deleted`),
   KEY `ix_datachange_lasttime` (`DataChange_LastTime`)
-) DEFAULT CHARSET=utf8 COMMENT='multi az combine, inside region'
+) DEFAULT CHARSET=utf8 COMMENT='multi az combine, inside region';
 
 -- DC Table
 drop table if exists DC_TBL;
@@ -53,7 +53,7 @@ CREATE TABLE `AZ_GROUP_MAPPING_TBL` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_az_group` (`az_id`,`az_group_id`),
   KEY `ix_datachange_lasttime` (`DataChange_LastTime`)
-) DEFAULT CHARSET=utf8 COMMENT='az & az group mapping table'
+) DEFAULT CHARSET=utf8 COMMENT='az & az group mapping table';
 
 -- Meta Server Table
 drop table if exists METASERVER_TBL;
@@ -128,10 +128,11 @@ CREATE TABLE `AZ_GROUP_CLUSTER_TBL` (
   `create_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
   `DataChange_LastTime` timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'last modify time',
   `deleted` tinyint(3) unsigned NOT NULL DEFAULT '0' COMMENT 'logic delete',
+  `delete_time` timestamp NOT NULL DEFAULT '2003-12-09 09:30:00' COMMENT 'logic delete time',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_cluster_az_group` (`cluster_id`,`az_group_id`),
   KEY `ix_datachange_lasttime` (`DataChange_LastTime`)
-) DEFAULT CHARSET=utf8 COMMENT='cluster&az_group mapping table'
+) DEFAULT CHARSET=utf8 COMMENT='cluster&az_group mapping table';
 
 -- DC Cluster Table
 drop table if exists DC_CLUSTER_TBL;
@@ -154,7 +155,7 @@ CREATE TABLE `DC_CLUSTER_TBL` (
   KEY `DcIdPrimary` (`dc_id`,`dc_cluster_id`,`deleted`),
   KEY `idx_1` (`cluster_id`,`deleted`),
   KEY `idx_2` (`dc_id`,`deleted`)
-) DEFAULT CHARSET=utf8 COMMENT='dc cluster base info'
+) DEFAULT CHARSET=utf8 COMMENT='dc cluster base info';
 
 
 -- Shard Table
@@ -163,6 +164,7 @@ CREATE TABLE `SHARD_TBL` (
   `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT COMMENT 'primary key',
   `shard_name` varchar(128) NOT NULL DEFAULT 'default' COMMENT 'shard name',
   `cluster_id` bigint(20) unsigned NOT NULL DEFAULT '0' COMMENT 'reference cluster id',
+  `az_group_cluster_id` bigint(20) unsigned NOT NULL DEFAULT '0' COMMENT 'reference az group cluster id',
   `setinel_monitor_name` varchar(128) NOT NULL DEFAULT 'default' COMMENT 'setinel monitor name',
   `DataChange_LastTime` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'last modified time',
   `deleted` tinyint(1) NOT NULL DEFAULT '0' COMMENT 'deleted or not',
