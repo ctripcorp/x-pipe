@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -134,19 +135,50 @@ public class KeeperContainerService extends AbstractLifecycle implements TopElem
                     args, keeper.getCurrentKeeperMeta() == null
                             ? null : keeper.getCurrentKeeperMeta().getHealthState());
             // success tells the checker the state reached zk; a throttled/failed round is retried next tick
-            if (keeper.publishElectionData()) {
-                tfsHealthChecker.onElectionReset((String) args);
-            }
+            publishHealth(keeper, (String) args);
         } else if (args instanceof HealthState && !((HealthState) args).isUp()) {
-            // container-wide fault: only the leading keepers have to step down
+            // container-wide fault: the keepers MetaServer made active have to step down. Not latch leadership:
+            // with health/priority-aware election the first latch node is not necessarily the active keeper.
             for (RedisKeeperServer keeper : redisKeeperServers.values()) {
-                if (!keeper.isLeader() || resetThrottled(keeper)) {
+                if (!isActiveKeeper(keeper) || resetThrottled(keeper)) {
                     continue;
                 }
-                logger.info("[container_unhealthy][{}] reset leader", keeper.getReplId());
+                logger.info("[container_unhealthy][{}] reset active keeper", keeper.getReplId());
                 keeper.resetElection();
             }
         }
+    }
+
+    /** Role assigned by MetaServer (ACTIVE / BACKUP ...), the one that actually serves. */
+    static boolean isActiveKeeper(RedisKeeperServer keeper) {
+        try {
+            RedisKeeperServerState state = keeper.getRedisKeeperServerState();
+            KeeperState keeperState = state == null ? null : state.keeperState();
+            return keeperState != null && keeperState.isActive();
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
+    /**
+     * Publish election data and acknowledge the health state that was on the meta when publishing. If the meta
+     * changed meanwhile the published bytes may be either value, so nothing is acknowledged and the checker
+     * retries on its next check.
+     */
+    private boolean publishHealth(RedisKeeperServer keeper, String tenant) {
+        HealthState before = healthOnMeta(keeper);
+        if (!keeper.publishElectionData()) {
+            return false;
+        }
+        if (before == healthOnMeta(keeper)) {
+            tfsHealthChecker.onElectionReset(tenant, before);
+        }
+        return true;
+    }
+
+    private static HealthState healthOnMeta(RedisKeeperServer keeper) {
+        KeeperMeta meta = keeper.getCurrentKeeperMeta();
+        return HealthState.parse(meta == null ? null : meta.getHealthState());
     }
 
     private boolean resetThrottled(RedisKeeperServer keeper) {
@@ -289,13 +321,41 @@ public class KeeperContainerService extends AbstractLifecycle implements TopElem
         }
         // Unlimited: publish right away. A failed publication remains pending in the checker.
         tfsHealthChecker.markPublishing(keeperServer);
-        if (!keeperServer.publishElectionData()) {
+        if (!publishHealth(keeperServer, keeperServerKey)) {
             throw new RedisKeeperRuntimeException(
                     new ErrorMessage<>(KeeperContainerErrorCode.INTERNAL_EXCEPTION,
                             String.format("Recover health for %s failed to publish election data", replId)), null);
         }
-        tfsHealthChecker.onElectionReset(keeperServerKey);
     }
+
+    /**
+     * Container-level recovery: {@link #recoverHealthState} for every keeper of this container, one HTTP call
+     * instead of one per keeper. Each keeper succeeds or fails on its own.
+     *
+     * @return replId → "OK", or the reason that keeper was not recovered
+     */
+    public Map<Long, String> recoverAllHealthState() {
+        Map<Long, String> results = new TreeMap<>();
+        for (RedisKeeperServer keeper : new ArrayList<>(redisKeeperServers.values())) {
+            Long replId = keeper.getReplId() == null ? null : keeper.getReplId().id();
+            if (replId == null) {
+                continue;
+            }
+            try {
+                recoverHealthState(keeper.getReplId());
+                results.put(replId, RECOVER_OK);
+            } catch (RedisKeeperRuntimeException e) {
+                String reason = e.getErrorMessage() == null ? e.getMessage() : e.getErrorMessage().getErrorMessage();
+                results.put(replId, reason == null ? e.getClass().getSimpleName() : reason);
+            } catch (Throwable th) {
+                results.put(replId, th.getMessage() == null ? th.getClass().getSimpleName() : th.getMessage());
+            }
+        }
+        logger.info("[recoverAllHealthState]{}", results);
+        return results;
+    }
+
+    public static final String RECOVER_OK = "OK";
 
     public void resetElection(ReplId replId) {
         String keeperServerKey = replId.toString();

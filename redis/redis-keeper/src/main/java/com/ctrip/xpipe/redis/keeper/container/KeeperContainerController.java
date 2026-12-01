@@ -23,6 +23,7 @@ import org.springframework.web.context.request.async.DeferredResult;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -139,6 +140,17 @@ public class KeeperContainerController extends AbstractController {
             logger.warn("[recoverHealthState][fail]{}", keeperTransMeta, e);
             return StringUtil.isEmpty(reason) ? e.getClass().getSimpleName() : reason;
         }
+    }
+
+    /**
+     * Recover every keeper of this container (RECOVERED_PENDING → HEALTHY; HEALTHY is a no-op, other states are
+     * rejected per keeper).
+     * @return replId → "OK" or the reason that keeper was not recovered
+     */
+    @PostMapping("/health/recover/all")
+    public Map<Long, String> recoverAllHealthState() {
+        logger.info("[recoverAllHealthState]");
+        return keeperContainerService.recoverAllHealthState();
     }
 
     @PostMapping("/election/reset" )

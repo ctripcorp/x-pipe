@@ -120,25 +120,31 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
      * node carries) follows when the change is actually published: right away through
      * {@link #markPublishing} when publishing is unlimited, otherwise by a later {@link #check()} within the
      * publish budget.
+     *
+     * <p>Lock free: an atomic per-tenant update of {@link #states}, so it never waits for a check that is busy
+     * publishing to zk. A concurrent check transition of the same tenant is ordered by the map, not by a lock.
      */
-    public synchronized boolean recoverToHealthy(RedisKeeperServer keeper) {
+    public boolean recoverToHealthy(RedisKeeperServer keeper) {
         String tenant = tenantOf(keeper);
         if (tenant == null) {
             return false;
         }
 
-        HealthState current = states.computeIfAbsent(tenant, ignored -> seedState(keeper));
-        if (current != HealthState.RECOVERED_PENDING && current != HealthState.HEALTHY) {
-            logger.warn("[recoverToHealthy][{}] reject state {}", tenant, current);
+        // one atomic per-tenant update: a check transition in between is either before or after it, never lost
+        HealthState after = states.compute(tenant, (t, current) -> {
+            HealthState state = current == null ? seedState(keeper) : current;
+            if (state != HealthState.RECOVERED_PENDING) {
+                return state;
+            }
+            // zk still holds RECOVERED_PENDING: keep that recorded so HEALTHY is published until it lands
+            publishedStates.putIfAbsent(t, state);
+            logger.info("[recoverToHealthy][{}]{} -> HEALTHY", t, state);
+            return HealthState.HEALTHY;
+        });
+        if (after != HealthState.HEALTHY) {
+            logger.warn("[recoverToHealthy][{}] reject state {}", tenant, after);
             return false;
         }
-
-        if (current == HealthState.RECOVERED_PENDING) {
-            // Preserve what zk is expected to hold so the HEALTHY publication is retried until it lands.
-            publishedStates.putIfAbsent(tenant, current);
-        }
-        states.put(tenant, HealthState.HEALTHY);
-        logger.info("[recoverToHealthy][{}]{} -> HEALTHY", tenant, current);
         return true;
     }
 
@@ -148,7 +154,7 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
     }
 
     /** Write the decided state onto the keeper meta just before it is published. */
-    public synchronized void markPublishing(RedisKeeperServer keeper) {
+    public void markPublishing(RedisKeeperServer keeper) {
         String tenant = tenantOf(keeper);
         HealthState decided = tenant == null ? null : states.get(tenant);
         KeeperMeta meta = keeper.getCurrentKeeperMeta();
@@ -165,7 +171,16 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
         }
     }
 
-    synchronized void check(long nowNanos) {
+    /**
+     * Not synchronized: only {@link #checkTask} calls it, on a single-threaded scheduler that schedules the next
+     * run after this one returns, so checks never overlap. The fields only checks touch (publish budget, wave
+     * deadline) need no lock; per-keeper state is shared with recoveries through {@link #states} only.
+     */
+    void check(long nowNanos) {
+        doCheck(nowNanos);
+    }
+
+    private void doCheck(long nowNanos) {
         // apply first: on a non-TFS container this switches recording off in the telemetry
         IoHealthSettings settings = IoHealthSettings.from(config);
         telemetry.applySettings(settings);
@@ -183,6 +198,7 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
             logger.info("[check] triggerDetails={}", result.triggerDetails());
         }
 
+        boolean autoRecover = config.ioHealthRecoveredPendingAutoRecover();
         Set<String> seen = new HashSet<>();
         List<Pending> pendings = new ArrayList<>();
         for (RedisKeeperServer keeper : keepers.get()) {
@@ -190,19 +206,29 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
             if (tenant == null || !seen.add(tenant)) {
                 continue;
             }
-            HealthState current = states.computeIfAbsent(tenant, t -> seedState(keeper));
-            HealthState next = next(current, result.isAnomalous(tenant),
-                    config.ioHealthRecoveredPendingAutoRecover());
-            if (next != current) {
-                states.put(tenant, next);
-                logger.info("[check][{}]{} -> {}", tenant, current, next);
-            }
+            boolean anomalous = result.isAnomalous(tenant);
+            // atomic per tenant: an operator recovery in between is never overwritten by a stale transition
+            HealthState next = states.compute(tenant, (t, current) -> {
+                HealthState state = current == null ? seedState(keeper) : current;
+                HealthState decided = next(state, anomalous, autoRecover);
+                if (decided != state) {
+                    logger.info("[check][{}]{} -> {}", t, state, decided);
+                }
+                return decided;
+            });
             // publish whenever zk lags the decided state, so a throttled/failed publication self-heals here
             if (shouldPublish(next, publishedStates.get(tenant))) {
                 pendings.add(new Pending(keeper, tenant, next, urgency(keeper, next)));
             }
         }
         publish(pendings, nowNanos);
+        // re-read the keepers: one added (and maybe recovered) during this check must keep its state
+        for (RedisKeeperServer keeper : keepers.get()) {
+            String tenant = tenantOf(keeper);
+            if (tenant != null) {
+                seen.add(tenant);
+            }
+        }
         states.keySet().retainAll(seen);
         publishedStates.keySet().retainAll(seen);
     }
@@ -360,11 +386,14 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
                 && published != HealthState.HEALTHY;
     }
 
-    /** Called by KeeperContainerService once election data reached zk, so we stop retrying this state. */
-    public void onElectionReset(String tenant) {
-        HealthState decided = states.get(tenant);
-        if (decided != null) {
-            publishedStates.put(tenant, decided);
+    /**
+     * Called by KeeperContainerService once election data reached zk, with the health state that was on the
+     * meta when it published, so we stop retrying exactly that state. A state decided meanwhile (e.g. an
+     * operator recovery) still differs from it and is published on a later check.
+     */
+    public void onElectionReset(String tenant, HealthState published) {
+        if (tenant != null && published != null) {
+            publishedStates.put(tenant, published);
         }
     }
 
@@ -407,9 +436,11 @@ public class TfsHealthChecker extends AbstractLifecycleObservable implements Top
     private void onChange(RedisKeeperServer keeper, String tenant, HealthState next) {
         // DOWN, RECOVERED_PENDING and an enabled auto-recovery transition to HEALTHY are
         // published. SICK and ordinary HEALTHY ticks are metric/state-machine only.
+        // Write the latest decision: an operator recovery after this check's transition wins.
+        HealthState decided = states.get(tenant);
         KeeperMeta meta = keeper.getCurrentKeeperMeta();
         if (meta != null) {
-            meta.setHealthState(next.name());
+            meta.setHealthState((decided == null ? next : decided).name());
         }
         notifyObservers(tenant);
     }

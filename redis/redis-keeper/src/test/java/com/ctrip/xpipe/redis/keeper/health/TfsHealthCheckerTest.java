@@ -275,7 +275,7 @@ public class TfsHealthCheckerTest {
         Assert.assertEquals(2, notified.size());
 
         // container confirms the reset landed in zk; the stable DOWN must stop re-notifying
-        checker.onElectionReset("repl_1");
+        checker.onElectionReset("repl_1", checker.state("repl_1"));
         driveTenantAnomaly();
         checker.check(System.nanoTime());
         Assert.assertEquals(2, notified.size());
@@ -308,7 +308,7 @@ public class TfsHealthCheckerTest {
         Assert.assertEquals("repl_1", notified.get(0));
         Assert.assertEquals(HealthState.HEALTHY.name(), meta.getHealthState());
 
-        checker.onElectionReset("repl_1");
+        checker.onElectionReset("repl_1", checker.state("repl_1"));
         checker.check(System.nanoTime());
         Assert.assertEquals(1, notified.size());
     }
@@ -431,6 +431,74 @@ public class TfsHealthCheckerTest {
         Assert.assertEquals(12, countHealthy(metas));
     }
 
+    // ---------------------------------------------------------------- recovery vs check, no shared lock
+
+    /** A check stuck publishing to zk must not hold up an operator recovery. */
+    @Test(timeout = 10_000)
+    public void testRecoveryDoesNotWaitForACheckThatIsPublishing() throws Exception {
+        java.util.concurrent.CountDownLatch inPublish = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        keepers.remove(keeper2);
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(new KeeperMeta());
+        when(keeper2.getCurrentKeeperMeta())
+                .thenReturn(new KeeperMeta().setHealthState(HealthState.RECOVERED_PENDING.name()));
+        checker.addObserver((args, observable) -> {
+            inPublish.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        driveTenantAnomaly();
+        checker.check(System.nanoTime());                 // SICK
+        driveTenantAnomaly();
+        Thread checkThread = new Thread(() -> checker.check(System.nanoTime()));   // DOWN, blocks in publish
+        checkThread.start();
+        Assert.assertTrue(inPublish.await(5, TimeUnit.SECONDS));
+
+        long start = System.nanoTime();
+        Assert.assertTrue(checker.recoverToHealthy(keeper2));
+        Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 1000);
+
+        release.countDown();
+        checkThread.join(5000);
+    }
+
+    /**
+     * Recovery lands while the check is publishing RECOVERED_PENDING: zk got RECOVERED_PENDING, the decision is
+     * HEALTHY, so the next check publishes HEALTHY instead of believing it is done.
+     */
+    @Test
+    public void testRecoveryDuringPublishIsPublishedOnTheNextCheck() {
+        keepers.remove(keeper2);
+        KeeperMeta meta = new KeeperMeta().setHealthState(HealthState.DOWN.name());
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(meta);
+        boolean[] recovered = {false};
+        checker.addObserver((args, observable) -> {
+            // what KeeperContainerService does: publish whatever is on the meta, acknowledge exactly that
+            HealthState onMeta = HealthState.parse(meta.getHealthState());
+            if (!recovered[0]) {
+                recovered[0] = true;
+                Assert.assertTrue(checker.recoverToHealthy(keeper1));
+            }
+            checker.onElectionReset((String) args, onMeta);
+        });
+        baseline(600);
+
+        checker.check(System.nanoTime());      // zk DOWN, no anomaly -> RECOVERED_PENDING published
+        Assert.assertEquals(HealthState.RECOVERED_PENDING.name(), meta.getHealthState());
+        Assert.assertEquals(HealthState.HEALTHY, checker.state("repl_1"));
+        Assert.assertEquals(1, notified.size());
+
+        checker.check(System.nanoTime());      // HEALTHY still lags zk: published now
+        Assert.assertEquals(2, notified.size());
+        Assert.assertEquals(HealthState.HEALTHY.name(), meta.getHealthState());
+
+        checker.check(System.nanoTime());      // caught up
+        Assert.assertEquals(2, notified.size());
+    }
+
     // ---------------------------------------------------------------- active DOWN wave
 
     @Test
@@ -542,7 +610,7 @@ public class TfsHealthCheckerTest {
 
     /** Behave like KeeperContainerService: every notified publication lands in zk. */
     private void ackPublications() {
-        checker.addObserver((args, observable) -> checker.onElectionReset((String) args));
+        checker.addObserver((args, observable) -> checker.onElectionReset((String) args, checker.state((String) args)));
     }
 
     private static int countHealthy(List<KeeperMeta> metas) {
