@@ -35,17 +35,50 @@ public class GtidTimestampAggregatorTest {
     }
 
     @Test
-    public void shouldDrainLateExpiredBucketOnNextRun() {
+    public void shouldFoldLateEventIntoEarliestOpenMinute() {
         GtidTimestampAggregator aggregator = new GtidTimestampAggregator(1L);
 
         Assert.assertTrue(aggregator.drainExpired(180L).isEmpty());
 
-        // An event stamped in an older minute can be consumed after that minute was already checked.
+        // An event stamped in an older minute can be consumed after that minute was already closed.
         aggregator.update(UUID_A, 10L, 119L);
 
         List<GtidTimestampItem> items = aggregator.drainExpired(240L);
         Assert.assertEquals(1, items.size());
-        assertItem(items, UUID_A, 60L, 10L, 1);
+        assertItem(items, UUID_A, 180L, 10L, 1);
+    }
+
+    @Test
+    public void shouldEmitEachMinuteOnlyOnceWhenConsumerLagsAcrossMinuteBoundary() {
+        GtidTimestampAggregator aggregator = new GtidTimestampAggregator(1L);
+
+        // Events queued at 10:00:59 and consumed before the 10:01 flush.
+        aggregator.update(UUID_A, 5631L, 119L);
+        List<GtidTimestampItem> first = aggregator.drainExpired(120L);
+        Assert.assertEquals(1, first.size());
+        assertItem(first, UUID_A, 60L, 5631L, 1);
+
+        // Events queued at 10:00:59 but consumed after the 10:01 flush must not re-open minute 10:00.
+        aggregator.update(UUID_A, 6088L, 119L);
+        aggregator.update(UUID_A, 66088L, 179L);
+
+        List<GtidTimestampItem> second = aggregator.drainExpired(180L);
+        Assert.assertEquals(1, second.size());
+        assertItem(second, UUID_A, 120L, 66088L, 1);
+        Assert.assertEquals(0, aggregator.bucketCount());
+    }
+
+    @Test
+    public void shouldNotReopenMinutesClosedByDrainAll() {
+        GtidTimestampAggregator aggregator = new GtidTimestampAggregator(1L);
+
+        aggregator.update(UUID_A, 10L, 121L);
+        Assert.assertEquals(1, aggregator.drainAll().size());
+
+        aggregator.update(UUID_A, 11L, 125L);
+        List<GtidTimestampItem> items = aggregator.drainAll();
+        Assert.assertEquals(1, items.size());
+        assertItem(items, UUID_A, 180L, 11L, 1);
     }
 
     @Test
