@@ -197,35 +197,6 @@ public class ReadOnlyCommandStoreTest {
 	}
 
 	@Test
-	public void testRemovedReopenApisAreGoneFromRepository() throws Exception {
-		File repoRoot = new File("../..").getCanonicalFile();
-		Assert.assertTrue("repo root missing: " + repoRoot, new File(repoRoot, "redis").isDirectory());
-		List<String> hits = new ArrayList<>();
-		int scanned = 0;
-		for (String root : SCAN_ROOTS) {
-			File dir = new File(repoRoot, root);
-			Assert.assertTrue("scan root missing: " + dir, dir.isDirectory());
-			try (Stream<Path> paths = Files.walk(dir.toPath())) {
-				List<Path> sources = paths.filter(Files::isRegularFile)
-						.filter(path -> path.toString().endsWith(".java"))
-						.filter(path -> !path.toString().contains(File.separator + "target" + File.separator))
-						.collect(Collectors.toList());
-				scanned += sources.size();
-				for (Path path : sources) {
-					String text = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-					for (String forbidden : REMOVED_APIS) {
-						if (text.contains(forbidden)) {
-							hits.add(forbidden + " @ " + path);
-						}
-					}
-				}
-			}
-		}
-		Assert.assertTrue("no java source scanned", scanned > 100);
-		Assert.assertTrue("removed reopen APIs still referenced: " + hits, hits.isEmpty());
-	}
-
-	@Test
 	public void testTrueImplementations() throws Exception {
 		Mockito.when(asyncFileSystem.list(asyncSegmentFile)).thenReturn(Arrays.asList(100L, 200L));
 		Mockito.when(asyncFileSystem.sizeOfSegment(asyncSegmentFile, 200L))

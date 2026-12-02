@@ -183,9 +183,11 @@ public class GtidReplicationStore extends DefaultReplicationStore {
     public DumpedRdbStore prepareNewRdb() throws IOException {
         makeSureOpen();
         DumpedGtidRdbStore rdbStore = new DumpedGtidRdbStore(new File(getBaseDir(), newRdbFileName()), asyncFileSystem, asyncWriteMaxBytes, fileSystemReplId);
-        initializeRdbStore(rdbStore);
-        rdbStore.attachRateLimiter(syncRateManager.generateFsyncRateLimiter());
-        return startDumpingRdb(rdbStore);
+        synchronized (lock) {
+            initializeRdbStore(rdbStore);
+            rdbStore.attachRateLimiter(syncRateManager.generateFsyncRateLimiter());
+            return startDumpingRdb(rdbStore);
+        }
     }
 
     @Override

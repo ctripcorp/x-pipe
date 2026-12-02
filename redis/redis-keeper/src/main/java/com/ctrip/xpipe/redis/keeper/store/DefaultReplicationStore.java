@@ -1,5 +1,6 @@
 package com.ctrip.xpipe.redis.keeper.store;
 
+import com.ctrip.xpipe.api.command.Command;
 import com.ctrip.xpipe.exception.ExceptionUtils;
 import com.ctrip.xpipe.exception.XpipeRuntimeException;
 import com.ctrip.xpipe.gtid.GtidSet;
@@ -68,7 +69,7 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 
 	private KeeperConfig config;
 
-	protected Object lock = new Object();
+	protected final Object lock = new Object();
 
 	private AtomicInteger rdbUpdateCount = new AtomicInteger();
 
@@ -337,15 +338,14 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		getLogger().info("[xsyncContinueFrom] replId:{}, replOff:{}, masterUuid:{}, gtidCont:{}", replId, replOff, masterUuid, gtidCont);
 		ensureBaseDir();
 
-		String cmdFilePrefix = "cmd_" + UUID.randomUUID().toString() + "_";
+		String cmdFilePrefix = "cmd_" + UUID.randomUUID() + "_";
 
 		GtidSet gtidEmpty = new GtidSet(GtidSet.EMPTY_GTIDSET);
 		GtidSet gtidExecuted = gtidCont.subtract(gtidLost);
-		// T-H2.A3: prepare → createCmd → switchToXSync → saveMeta(CAS); no RDB storeRef
-		// T-H3.CP5b: Helper already retried leaf IO; do not retry commitContinueNewCmdThenMeta here
 		Pair<ReplicationStoreMeta, ReplicationStoreMeta> prepared = metaStore.prepareXsyncContinueFrom(
 				replId, replOff + 1, backlogEndOffset(), masterUuid, gtidLost, gtidExecuted, cmdFilePrefix);
-		this.cmdStore = commitContinueNewCmdThenMeta(replId, -1L, true, gtidEmpty, prepared.getKey(), prepared.getValue());
+		CommandStore newCmdStore = commitContinueNewCmdThenMeta(replId, -1L, true, gtidEmpty, prepared.getKey(), prepared.getValue());
+		setCmdStoreIfOpen(newCmdStore);
 	}
 
 	@Override
@@ -476,14 +476,11 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		return rdbStore != null && rdbStore.sameRdbFile(rdbFile);
 	}
 
-	/** The file gets no data until master bgsave ends, so mtime alone cannot keep gc from deleting it. */
 	protected <T extends RdbStore> T startDumpingRdb(T dumpedRdbStore) {
-		synchronized (lock) {
-			RdbStore replaced = dumpingRdbRef.getAndSet(dumpedRdbStore);
-			if (replaced != null) {
-				getLogger().info("[startDumpingRdb][replace, to previous] {}", replaced);
-				previousRdbStores.put(replaced, Boolean.TRUE);
-			}
+		RdbStore replaced = dumpingRdbRef.getAndSet(dumpedRdbStore);
+		if (replaced != null) {
+			getLogger().info("[startDumpingRdb][replace, to previous] {}", replaced);
+			previousRdbStores.put(replaced, Boolean.TRUE);
 		}
 		return dumpedRdbStore;
 	}
@@ -562,7 +559,8 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		Pair<ReplicationStoreMeta, ReplicationStoreMeta> prepared = metaStore.prepareRdbConfirm(
 				rdbStore.getReplId(), rdbStore.getRdbOffset() + 1, rdbStore.getGtidSet(),
 				rdbStore.getRdbFile().getName(), rdbStore.getRdbType(), rdbStore.getEofType(), cmdFilePrefix);
-		commitNewCmdThenMeta(rdbStore, storeRef, prepared.getKey(), prepared.getValue());
+		CommandStore newCmdStore = commitNewCmdThenMeta(rdbStore, storeRef, prepared.getKey(), prepared.getValue());
+		setCmdStoreIfOpen(newCmdStore);
 	}
 
 	public void confirmRdbGapAllowed(RdbStore rdbStore) throws IOException {
@@ -589,7 +587,8 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		rdbStore.setContiguousBacklogOffset(rdbNextByte);
 
 		// T-H2.A1: prepare meta → createCmd(+switch) → saveMeta(CAS) → storeRef
-		commitNewCmdThenMeta(rdbStore, storeRef, prepared.getKey(), prepared.getValue());
+		CommandStore newCmdStore = commitNewCmdThenMeta(rdbStore, storeRef, prepared.getKey(), prepared.getValue());
+		setCmdStoreIfOpen(newCmdStore);
 	}
 
 	/**
@@ -597,8 +596,8 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 	 * On any failure: close the new cmd (do not assign {@link #cmdStore}), do not leave storeRef mounted;
 	 * if meta was already saved, CAS-rewrite the previous meta.
 	 */
-	private void commitNewCmdThenMeta(RdbStore rdbStore, AtomicReference<RdbStore> storeRef,
-									  ReplicationStoreMeta expectedOld, ReplicationStoreMeta newMeta) throws IOException {
+	private CommandStore commitNewCmdThenMeta(RdbStore rdbStore, AtomicReference<RdbStore> storeRef,
+										 ReplicationStoreMeta expectedOld, ReplicationStoreMeta newMeta) throws IOException {
 		String replId = rdbStore.getReplId();
 		CommandStore newCmdStore = null;
 		boolean metaSaved = false;
@@ -618,8 +617,7 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 
 			rdbStore.addListener(createRdbStoreListener(rdbStore));
 			storeRef.set(rdbStore);
-			this.cmdStore = newCmdStore;
-			newCmdStore = null;
+			return newCmdStore;
 		} catch (Throwable t) {
 			if (newCmdStore != null) {
 				try {
@@ -646,6 +644,21 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 				throw (RuntimeException) t;
 			}
 			throw new XpipeRuntimeException("confirmRdb commit fail, replId=" + replId, t);
+		}
+	}
+
+	private void setCmdStoreIfOpen(CommandStore newCmdStore) {
+		synchronized (lock) {
+			if (isClosed()) {
+				try {
+					newCmdStore.close();
+				} catch (Throwable closeError) {
+					getLogger().warn("[setCmdStoreIfOpen][rollback] close new cmdStore fail", closeError);
+				}
+				makeSureOpen();
+			} else {
+				this.cmdStore = newCmdStore;
+			}
 		}
 	}
 
@@ -820,8 +833,9 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		// T-H2.A2: prepare → createCmd(+switchToPsync) → saveMeta(CAS); no RDB storeRef
 		Pair<ReplicationStoreMeta, ReplicationStoreMeta> prepared =
 				metaStore.prepareContinueFromOffset(replId, continueOffset, cmdFilePrefix);
-		this.cmdStore = commitContinueNewCmdThenMeta(replId, continueOffset, false, null,
+		CommandStore newCmdStore = commitContinueNewCmdThenMeta(replId, continueOffset, false, null,
 				prepared.getKey(), prepared.getValue());
+		setCmdStoreIfOpen(newCmdStore);
 	}
 
 	@Override
@@ -836,8 +850,9 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		// T-H2.A2: prepare → createCmd(+switchToPsync) → saveMeta(CAS); no RDB storeRef
 		Pair<ReplicationStoreMeta, ReplicationStoreMeta> prepared =
 				metaStore.preparePsyncContinueFrom(replId, replOff, backlogEndOffset(), cmdFilePrefix);
-		this.cmdStore = commitContinueNewCmdThenMeta(replId, replOff, false, null,
+		CommandStore newCmdStore = commitContinueNewCmdThenMeta(replId, replOff, false, null,
 				prepared.getKey(), prepared.getValue());
+		setCmdStoreIfOpen(newCmdStore);
 	}
 
 	protected MetaStore createMetaStore(File baseDir, String keeperRunid) throws IOException {
@@ -973,9 +988,11 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		makeSureOpen();
 
 		DefaultDumpedRdbStore rdbStore = new DefaultDumpedRdbStore(new File(baseDir, newRdbFileName()), asyncFileSystem, asyncWriteMaxBytes, fileSystemReplId);
-		initializeRdbStore(rdbStore);
-		rdbStore.attachRateLimiter(syncRateManager.generateFsyncRateLimiter());
-		return startDumpingRdb(rdbStore);
+		synchronized (lock) {
+			initializeRdbStore(rdbStore);
+			rdbStore.attachRateLimiter(syncRateManager.generateFsyncRateLimiter());
+			return startDumpingRdb(rdbStore);
+		}
 	}
 
 	public RdbStore getRdbStore() {
@@ -1321,8 +1338,12 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 		if (cmdStore != null) {
 			throw new IllegalStateException("cmd store already opened: " + this);
 		}
-		ReadOnlyCommandStore opened = createReadOnlyCommandStore(cmdFilePrefix);
-		this.cmdStore = opened;
+		ReadOnlyCommandStore opened;
+		synchronized (lock) {
+			makeSureOpen();
+			opened = createReadOnlyCommandStore(cmdFilePrefix);
+			this.cmdStore = opened;
+		}
 		getLogger().info("[openReadOnlyCommandStore] prefix={}, {}", cmdFilePrefix, this);
 		return opened;
 	}
@@ -1448,29 +1469,31 @@ public class DefaultReplicationStore extends AbstractStore implements Replicatio
 	 */
 	@Override
 	public boolean close(boolean ignoreCloseFail) throws IOException {
-		if (!cmpAndSetClosed()) {
-			getLogger().warn("[close][already closed!]{}", this);
-			return true;
-		}
-		getLogger().info("[close]{}", this);
-		boolean allClosed = true;
-		List<IOException> errors = new ArrayList<>();
-		for (Pair<String, IOSupplier<Boolean>> part : partsInCloseOrder(ignoreCloseFail)) {
-			try {
-				allClosed &= part.getValue().get();
-			} catch (Throwable t) {
-				getLogger().error("[close][{}]{}", part.getKey(), this, t);
-				errors.add(t instanceof IOException ? (IOException) t : new IOException("close " + part.getKey() + " failed", t));
+		synchronized (lock) {
+			if (!cmpAndSetClosed()) {
+				getLogger().warn("[close][already closed!]{}", this);
+				return true;
 			}
+			getLogger().info("[close]{}", this);
+			boolean allClosed = true;
+			List<IOException> errors = new ArrayList<>();
+				for (Pair<String, IOSupplier<Boolean>> part : partsInCloseOrder(ignoreCloseFail)) {
+					try {
+						allClosed &= part.getValue().get();
+					} catch (Throwable t) {
+						getLogger().error("[close][{}]{}", part.getKey(), this, t);
+						errors.add(t instanceof IOException ? (IOException) t : new IOException("close " + part.getKey() + " failed", t));
+					}
+				}
+				previousRdbStores.clear();
+				dumpingRdbRef.set(null);
+			if (!errors.isEmpty()) {
+				IOException first = errors.getFirst();
+				errors.subList(1, errors.size()).forEach(first::addSuppressed);
+				throw first;
+			}
+			return allClosed;
 		}
-		previousRdbStores.clear();
-		dumpingRdbRef.set(null);
-		if (!errors.isEmpty()) {
-			IOException first = errors.getFirst();
-			errors.subList(1, errors.size()).forEach(first::addSuppressed);
-			throw first;
-		}
-		return allClosed;
 	}
 
 	/** rdb handles are never reported (§3.1), so rdb parts always count as closed. */
