@@ -39,14 +39,16 @@ import java.util.concurrent.TimeoutException;
  * Make every MetaServer of this dc apply fresh DcMeta now, with ONE console getDcMeta per dc:
  *
  * <ol>
- *     <li>{@code POST /api/dcmeta/reload} (called by console): this instance pulls DcMeta from console once
- *     (one retry), encodes it, then applies it locally and POSTs the same JSON to every peer in parallel.</li>
- *     <li>{@code POST /api/dcmeta/apply?loadTime=} (peer to peer): apply the given DcMeta, no console call.</li>
+ *     <li>{@code POST /api/dcmeta/reload} (called by console): this instance pulls DcMeta from console once,
+ *     encodes it, then applies it locally and POSTs the same JSON to every peer in parallel.</li>
+ *     <li>{@code POST /api/dcmeta/apply?ageMilli=} (peer to peer): apply the given DcMeta, no console call.
+ *     {@code ageMilli} is how long ago the pull started, measured on the sender's clock; the peer turns it into a
+ *     load time on its OWN clock, so clock skew between instances never decides which DcMeta is newer.</li>
  * </ol>
  * Both apply through {@link DcMetaReloader#apply}, the same compare/apply path as the periodic refresh, so
  * META_MODIFY_PROTECT_COUNT, the meta.sync.delay window and the rate-limited priority re-election all behave the same.
- * The response has one {@link DcMetaReloadResult} per instance; it returns once meta is applied, not once keepers
- * switched.
+ * The response has one {@link DcMetaReloadResult} (success, or failed with the reason) per instance; it returns once
+ * meta is live, not once keepers switched. A failed pull is not retried: the periodic refresh pulls again anyway.
  */
 @RestController
 public class DcMetaReloadController {
@@ -55,8 +57,6 @@ public class DcMetaReloadController {
 
     public static final String PATH_APPLY = "/api/dcmeta/apply";
 
-    static final int PULL_RETRY = 1;
-    static final long PULL_RETRY_INTERVAL_MILLI = 1000;
     static final int PEER_SO_TIMEOUT_MILLI = 30_000;
 
     @Autowired
@@ -87,7 +87,7 @@ public class DcMetaReloadController {
         DcMetaReloader.Pulled pulled;
         String json;
         try {
-            pulled = pullWithRetry();
+            pulled = dcMetaReloader.pull();
             // encode before applying: once applied the DcMeta is live and may be mutated by clusterModified
             json = JsonCodec.INSTANCE.encode(pulled.getDcMeta());
         } catch (Exception e) {
@@ -129,56 +129,44 @@ public class DcMetaReloadController {
         return results;
     }
 
-    /** Peer side: apply the DcMeta pulled by the instance console called. */
+    /** Peer side: apply the DcMeta pulled {@code ageMilli} ago by the instance console called. */
     @RequestMapping(path = PATH_APPLY, method = RequestMethod.POST,
             consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_UTF8_VALUE)
-    public DcMetaReloadResult apply(@RequestParam("loadTime") long loadTime, @RequestBody String dcMetaJson) {
+    public DcMetaReloadResult apply(@RequestParam("ageMilli") long ageMilli, @RequestBody String dcMetaJson) {
+        // load time on this instance's clock; only network latency is added, covered by meta.sync.delay
+        long loadTime = System.currentTimeMillis() - Math.max(0, ageMilli);
         int serverId = currentClusterServer.getServerId();
         String address = address(currentClusterServer.getClusterInfo());
         DcMeta dcMeta;
         try {
             dcMeta = JsonCodec.INSTANCE.decode(dcMetaJson, DcMeta.class);
         } catch (Exception e) {
-            return failed(serverId, address, "decode DcMeta failed: " + rootMessage(e));
+            return DcMetaReloadResult.failed(serverId, address, "decode DcMeta failed: " + rootMessage(e));
         }
         return applyLocal(serverId, address, dcMeta, loadTime);
-    }
-
-    private DcMetaReloader.Pulled pullWithRetry() throws Exception {
-        Exception last = null;
-        for (int attempt = 0; attempt <= PULL_RETRY; attempt++) {
-            try {
-                return dcMetaReloader.pull();
-            } catch (Exception e) {
-                last = e;
-                logger.warn("[pull][attempt {}] fail", attempt, e);
-                if (attempt < PULL_RETRY) {
-                    sleep(PULL_RETRY_INTERVAL_MILLI);
-                }
-            }
-        }
-        throw last;
     }
 
     @VisibleForTesting
     DcMetaReloadResult applyLocal(int serverId, String address, DcMeta dcMeta, long loadTime) {
         try {
-            DcMetaReloader.ReloadStatus status = dcMetaReloader.apply(dcMeta, loadTime);
-            return new DcMetaReloadResult(serverId, address, DcMetaReloadResult.Status.valueOf(status.name()), null);
+            dcMetaReloader.apply(dcMeta, loadTime);
+            return DcMetaReloadResult.success(serverId, address);
         } catch (Exception e) {
-            logger.warn("[applyLocal] fail", e);
-            return failed(serverId, address, rootMessage(e));
+            logger.warn("[applyLocal] fail: {}", rootMessage(e));
+            return DcMetaReloadResult.failed(serverId, address, rootMessage(e));
         }
     }
 
+    /** {@code loadTime} is on this instance's clock; the peer only gets the age, measured right before sending. */
     private DcMetaReloadResult applyOnPeer(int serverId, String address, String json, long loadTime) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        long ageMilli = System.currentTimeMillis() - loadTime;
         DcMetaReloadResult result = peerRestTemplate().postForObject(
-                "http://" + address + PATH_APPLY + "?loadTime=" + loadTime,
+                "http://" + address + PATH_APPLY + "?ageMilli=" + ageMilli,
                 new HttpEntity<>(json, headers), DcMetaReloadResult.class);
         if (result == null) {
-            return failed(serverId, address, "empty response");
+            return DcMetaReloadResult.failed(serverId, address, "empty response");
         }
         return result.setServerId(serverId).setAddress(address);
     }
@@ -194,16 +182,8 @@ public class DcMetaReloadController {
         return peerRestTemplate;
     }
 
-    private static void sleep(long milli) {
-        try {
-            TimeUnit.MILLISECONDS.sleep(milli);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
     private static DcMetaReloadResult failed(int serverId, String address, String message) {
-        return new DcMetaReloadResult(serverId, address, DcMetaReloadResult.Status.FAILED, message);
+        return DcMetaReloadResult.failed(serverId, address, message);
     }
 
     private static String address(ClusterServerInfo info) {
@@ -213,6 +193,10 @@ public class DcMetaReloadController {
     private static String rootMessage(Throwable th) {
         if (th == null) {
             return null;
+        }
+        if (th instanceof IllegalStateException && th.getMessage() != null) {
+            // not-applied reasons from DcMetaReloader.apply are already readable
+            return th.getMessage();
         }
         Throwable root = th;
         while (root.getCause() != null && root.getCause() != root) {

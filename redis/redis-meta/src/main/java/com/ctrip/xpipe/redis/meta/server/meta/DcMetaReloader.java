@@ -8,18 +8,9 @@ import com.ctrip.xpipe.redis.core.entity.DcMeta;
  */
 public interface DcMetaReloader {
 
-    enum ReloadStatus {
-        APPLIED,
-        NO_CHANGE,
-        /** a clusterModified arrived after this pull started; the pulled meta may be older, so it was not applied */
-        SKIPPED_RECENT_MODIFY,
-        /** too many structural changes at once (META_MODIFY_PROTECT_COUNT) */
-        REJECTED_TOO_MANY
-    }
-
     final class Pulled {
         private final DcMeta dcMeta;
-        /** taken right before the console call, the "data as of" time used by apply */
+        /** taken right before the console call, on this instance's clock: the "data as of" time used by apply */
         private final long loadTime;
 
         public Pulled(DcMeta dcMeta, long loadTime) {
@@ -40,9 +31,12 @@ public interface DcMetaReloader {
     Pulled pull() throws Exception;
 
     /**
-     * Apply a DcMeta pulled at {@code loadTime}, by this instance or a peer. Serialized with the periodic refresh.
-     * A DcMeta older than the last one this instance applied is ignored (reported as NO_CHANGE): the newer one already
-     * contains everything that was in the DB at that time.
+     * Apply a DcMeta pulled at {@code loadTime} (on THIS instance's clock), by this instance or a peer. Serialized
+     * with the periodic refresh. A DcMeta older than the last one applied here is ignored: the newer one already
+     * contains everything that was in the DB at that time, so it counts as live.
+     *
+     * @throws IllegalStateException when the DcMeta is not live afterwards; the message says why (cluster modified
+     * after the pull started, too many changes)
      */
-    ReloadStatus apply(DcMeta future, long loadTime);
+    void apply(DcMeta future, long loadTime);
 }
