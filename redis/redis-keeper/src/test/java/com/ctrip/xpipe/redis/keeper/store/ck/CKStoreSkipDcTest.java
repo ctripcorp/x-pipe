@@ -1,19 +1,16 @@
 package com.ctrip.xpipe.redis.keeper.store.ck;
 
-import com.ctrip.xpipe.api.foundation.FoundationService;
 import com.ctrip.xpipe.redis.core.redis.operation.op.RedisOpItem;
 import com.ctrip.xpipe.redis.core.store.ReplId;
-import com.ctrip.xpipe.redis.keeper.config.DefaultKeeperConfig;
 import com.ctrip.xpipe.redis.keeper.config.KeeperConfig;
+import com.ctrip.xpipe.redis.keeper.config.TestKeeperCommonConfig;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
-import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 
 public class CKStoreSkipDcTest {
@@ -28,19 +25,15 @@ public class CKStoreSkipDcTest {
     }
 
     @Test
-    public void testDefaultSkipDcs() {
-        Assert.assertEquals(new HashSet<>(Arrays.asList("INSRB", "INSXY", "CFTRB", "CFTXY")),
-                new DefaultKeeperConfig().getCkSkipDcs());
+    public void testCkSkipDefaultFalse() {
+        Assert.assertFalse(new TestKeeperCommonConfig().ckSkip());
     }
 
     @Test
-    public void testCurrentDcInSkipDcs_StartAndSendReturnDirectly() throws Exception {
-        String currentDc = FoundationService.DEFAULT.getDataCenter();
+    public void testCkSkipOn_StartAndSendReturnDirectly() throws Exception {
         KeeperConfig keeperConfig = Mockito.mock(KeeperConfig.class);
-        // 大小写不敏感
-        Mockito.when(keeperConfig.getCkSkipDcs()).thenReturn(Collections.singleton(currentDc.toLowerCase()));
 
-        ckStore = new CKStore(ReplId.from(1L), null, "", keeperConfig);
+        ckStore = new CKStore(ReplId.from(1L), null, "", keeperConfig, () -> true);
         ckStore.start();
 
         Assert.assertTrue(ckStore.isCkSkipped());
@@ -54,16 +47,34 @@ public class CKStoreSkipDcTest {
     }
 
     @Test
-    public void testCurrentDcNotInSkipDcs_StartNormally() throws Exception {
+    public void testCkSkipOff_StartNormally() throws Exception {
         KeeperConfig keeperConfig = Mockito.mock(KeeperConfig.class);
-        Mockito.when(keeperConfig.getCkSkipDcs()).thenReturn(Collections.singleton("NOT_EXIST_DC"));
 
-        ckStore = new CKStore(ReplId.from(1L), null, "", keeperConfig);
+        ckStore = new CKStore(ReplId.from(1L), null, "", keeperConfig, () -> false);
         ckStore.start();
 
         Assert.assertFalse(ckStore.isCkSkipped());
         Assert.assertNotNull(getField("queue"));
         Mockito.verify(keeperConfig).addListener(Mockito.any());
+    }
+
+    @Test
+    public void testDefaultConstructor_StartNormally() throws Exception {
+        ckStore = new CKStore(ReplId.from(1L), null, "", Mockito.mock(KeeperConfig.class));
+        ckStore.start();
+
+        Assert.assertFalse(ckStore.isCkSkipped());
+        Assert.assertNotNull(getField("queue"));
+    }
+
+    @Test
+    public void testCkSkipReadFail_StartNormally() throws Exception {
+        ckStore = new CKStore(ReplId.from(1L), null, "", Mockito.mock(KeeperConfig.class),
+                () -> { throw new IllegalStateException("config not ready"); });
+        ckStore.start();
+
+        Assert.assertFalse(ckStore.isCkSkipped());
+        Assert.assertNotNull(getField("queue"));
     }
 
     private Object getField(String name) throws Exception {
