@@ -21,9 +21,4 @@ public interface KeeperCommonConfig {
 
     boolean isCrossRegionRateLimitEnabled();
 
-    String KEY_CK_SKIP = "keeper.ck.skip";
-
-    /** true：CKStore 不启动、不发送（不初始化 kafka），keeper 启动时读取一次；默认 false。配置在 common.properties */
-    boolean ckSkip();
-
 }

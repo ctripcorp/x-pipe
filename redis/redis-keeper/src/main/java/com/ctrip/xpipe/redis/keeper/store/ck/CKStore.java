@@ -11,7 +11,6 @@ import com.ctrip.xpipe.redis.core.redis.operation.op.RedisOpItem;
 import com.ctrip.xpipe.redis.core.redis.operation.op.RedisOpMultiItem;
 import com.ctrip.xpipe.redis.core.store.ReplId;
 import com.ctrip.xpipe.redis.keeper.Keeperable;
-import com.ctrip.xpipe.redis.keeper.config.KeeperCommonConfig;
 import com.ctrip.xpipe.redis.keeper.config.KeeperConfig;
 import com.ctrip.xpipe.utils.StringUtil;
 import io.netty.channel.nio.NioEventLoopGroup;
@@ -27,7 +26,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
-import java.util.function.BooleanSupplier;
 
 public class CKStore implements Keeperable {
     private static final Logger logger = LoggerFactory.getLogger(CKStore.class);
@@ -70,22 +68,14 @@ public class CKStore implements Keeperable {
     private volatile boolean isReady;
     private ConfigKeyListener configKeyListener;
 
-    // common.properties 中 keeper.ck.skip=true（如没有 kafka 的机房）：不启动、不发送，也不初始化 KafkaService
+    // keeper.ck.skip=true（如没有 kafka 的机房）：不启动、不发送，也不初始化 KafkaService
     private volatile boolean ckSkipped;
 
-    private final BooleanSupplier ckSkip;
-
     public CKStore(ReplId replId, RedisOpParser redisOpParser, String address, KeeperConfig keeperConfig) {
-        this(replId, redisOpParser, address, keeperConfig, () -> false);
-    }
-
-    public CKStore(ReplId replId, RedisOpParser redisOpParser, String address, KeeperConfig keeperConfig,
-                   BooleanSupplier ckSkip) {
         this.replId = replId != null ? replId.id() : -1;
         this.redisOpParser = redisOpParser;
         this.address = address;
         this.keeperConfig = keeperConfig;
-        this.ckSkip = ckSkip != null ? ckSkip : () -> false;
     }
 
     // ========== 启动与停止 ==========
@@ -93,7 +83,7 @@ public class CKStore implements Keeperable {
     public void start() {
         if (isCkSkipOn()) {
             ckSkipped = true;
-            logger.info("[start][skip] {}=true, ck disabled", KeeperCommonConfig.KEY_CK_SKIP);
+            logger.info("[start][skip] {}=true, ck disabled", KeeperConfig.KEY_CK_SKIP);
             return;
         }
         if(ckStarted.compareAndSet(false,true)) {
@@ -276,10 +266,13 @@ public class CKStore implements Keeperable {
     }
 
     private boolean isCkSkipOn() {
+        if (keeperConfig == null) {
+            return false;
+        }
         try {
-            return ckSkip.getAsBoolean();
+            return keeperConfig.ckSkip();
         } catch (Throwable th) {
-            logger.warn("[isCkSkipOn] read {} fail, treat as not skip", KeeperCommonConfig.KEY_CK_SKIP, th);
+            logger.warn("[isCkSkipOn] read {} fail, treat as not skip", KeeperConfig.KEY_CK_SKIP, th);
             return false;
         }
     }

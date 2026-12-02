@@ -359,6 +359,18 @@ public class TestKeeperConfig extends AbstractCoreConfig implements KeeperConfig
 	}
 
 	@Override
+	public boolean ckSkip() {
+		return ckSkip;
+	}
+
+	private boolean ckSkip = false;
+
+	public TestKeeperConfig setCkSkip(boolean ckSkip) {
+		this.ckSkip = ckSkip;
+		return this;
+	}
+
+	@Override
 	public boolean stopWriteCk() {
 		return false;
 	}
