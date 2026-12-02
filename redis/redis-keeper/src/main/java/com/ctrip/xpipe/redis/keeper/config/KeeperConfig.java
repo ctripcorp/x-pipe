@@ -14,6 +14,7 @@ public interface KeeperConfig extends CoreConfig{
 	String KEY_LEAKY_BUCKET_INIT_SIZE = "leaky.bucket.init.size";
 
 	String KEY_STOP_WRITE_CK = "keeper.stop.write.ck";
+	String KEY_CK_SKIP = "keeper.ck.skip";
 	String KEY_CMD_BATCH_WRITE_SIZE = "keeper.cmd.batch.write.size";
 	String KEY_CMD_BATCH_FLUSH_INTERVAL_MILLIS = "keeper.cmd.batch.flush.interva.millis";
 	String KEY_CMD_BATCH_LOW_RATE_BPS = "keeper.cmd.batch.low.rate.bps";
@@ -103,6 +104,9 @@ public interface KeeperConfig extends CoreConfig{
 	boolean getRecordWrongStream();
 
 	boolean stopWriteCk();
+
+	/** true：CKStore 不启动、不发送（不初始化 kafka），keeper 启动时读取一次；默认 false */
+	boolean ckSkip();
 
 	int getRedisMaxBytesLimit();
 
