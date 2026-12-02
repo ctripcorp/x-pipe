@@ -27,10 +27,10 @@ import java.util.concurrent.Executors;
  * <p>Behavior is switched at runtime with {@code GET /fake/mode?value=<mode>}; it applies to
  * {@code POST /api/dcmeta/reload} (what switchBM calls) and to the cluster APIs:
  * <ul>
- *     <li>{@code ok-bm} (default): reload → [APPLIED] → SUCCESS</li>
- *     <li>{@code no-change}: reload → [NO_CHANGE] → SUCCESS</li>
- *     <li>{@code not-applied}: reload → [SKIPPED_RECENT_MODIFY] → META_RELOAD_NOT_APPLIED</li>
- *     <li>{@code peer-failed}: reload → [APPLIED, FAILED server 2] → META_ERROR</li>
+ *     <li>{@code ok-bm} (default): reload → [success] → SUCCESS</li>
+ *     <li>{@code no-change}: reload → [success] → SUCCESS</li>
+ *     <li>{@code not-applied}: reload → [failed: skipped] → META_ERROR</li>
+ *     <li>{@code peer-failed}: reload → [success, failed server 2] → META_ERROR</li>
  *     <li>{@code unsupported}: reload → HTTP 404 (old MetaServer) → META_RELOAD_UNSUPPORTED</li>
  *     <li>{@code slow}: every API sleeps 70s (> 60s reload client read timeout) → META_TIMEOUT</li>
  *     <li>{@code error}: every API answers HTTP 500 → META_HTTP_ERROR</li>
@@ -98,7 +98,7 @@ public class KeeperOpsFakeMetaServer {
     private void handleReload(HttpExchange ex) throws IOException {
         String current = mode;
         record(ex.getRequestMethod() + " " + ex.getRequestURI() + " mode=" + current);
-        String self = "{\"serverId\":1,\"address\":\"127.0.0.1:" + ex.getLocalAddress().getPort() + "\",\"status\":\"%s\"%s}";
+        String self = "{\"serverId\":1,\"address\":\"127.0.0.1:" + ex.getLocalAddress().getPort() + "\",\"success\":%s%s}";
         switch (current) {
             case "slow":
                 try {
@@ -106,7 +106,7 @@ public class KeeperOpsFakeMetaServer {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                reply(ex, 200, "[" + String.format(self, "APPLIED", "") + "]");
+                reply(ex, 200, "[" + String.format(self, "true", "") + "]");
                 return;
             case "error":
                 reply(ex, 500, "fake metaserver error");
@@ -115,17 +115,17 @@ public class KeeperOpsFakeMetaServer {
                 reply(ex, 404, "Not Found");
                 return;
             case "no-change":
-                reply(ex, 200, "[" + String.format(self, "NO_CHANGE", "") + "]");
+                reply(ex, 200, "[" + String.format(self, "true", "") + "]");
                 return;
             case "not-applied":
-                reply(ex, 200, "[" + String.format(self, "SKIPPED_RECENT_MODIFY", "") + "]");
+                reply(ex, 200, "[" + String.format(self, "false", ",\"message\":\"skipped: cluster modified after the pull started, next refresh applies\"") + "]");
                 return;
             case "peer-failed":
-                reply(ex, 200, "[" + String.format(self, "APPLIED", "")
-                        + ",{\"serverId\":2,\"address\":\"127.0.0.2:8080\",\"status\":\"FAILED\",\"message\":\"getDcMeta Overflow\"}]");
+                reply(ex, 200, "[" + String.format(self, "true", "")
+                        + ",{\"serverId\":2,\"address\":\"127.0.0.2:8080\",\"success\":false,\"message\":\"getDcMeta Overflow\"}]");
                 return;
             default:
-                reply(ex, 200, "[" + String.format(self, "APPLIED", "") + "]");
+                reply(ex, 200, "[" + String.format(self, "true", "") + "]");
         }
     }
 
