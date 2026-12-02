@@ -12,6 +12,7 @@ import com.ctrip.xpipe.lifecycle.AbstractLifecycle;
 import com.ctrip.xpipe.lifecycle.LifecycleHelper;
 import com.ctrip.xpipe.redis.core.entity.*;
 import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerErrorCode;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import com.ctrip.xpipe.redis.core.meta.HealthState;
 import com.ctrip.xpipe.redis.core.meta.KeeperState;
 import com.ctrip.xpipe.redis.core.redis.operation.parser.GeneralRedisOpParser;
@@ -281,6 +282,19 @@ public class KeeperContainerService extends AbstractLifecycle implements TopElem
 
     public List<RedisKeeperServer> list() {
         return Lists.newArrayList(redisKeeperServers.values());
+    }
+
+    /**
+     * Published health of every keeper of this container, counted here so a caller gets a few counters instead of
+     * one entry per keeper. Same source as {@code GET /keepers}: the keeper's current meta.
+     */
+    public KeeperContainerHealthSummary healthSummary() {
+        KeeperContainerHealthSummary summary = new KeeperContainerHealthSummary();
+        for (RedisKeeperServer keeper : redisKeeperServers.values()) {
+            KeeperMeta meta = keeper.getCurrentKeeperMeta();
+            summary.add(meta == null ? null : meta.getHealthState());
+        }
+        return summary;
     }
 
     public KeeperDiskInfo infoDisk() {

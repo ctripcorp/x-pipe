@@ -6,6 +6,7 @@ import com.ctrip.xpipe.api.lifecycle.ComponentRegistry;
 import com.ctrip.xpipe.api.lifecycle.LifecycleState;
 import com.ctrip.xpipe.redis.core.entity.KeeperMeta;
 import com.ctrip.xpipe.redis.core.entity.KeeperTransMeta;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import com.ctrip.xpipe.redis.core.meta.HealthState;
 import com.ctrip.xpipe.redis.core.meta.KeeperState;
 import com.ctrip.xpipe.redis.core.store.ClusterId;
@@ -306,6 +307,39 @@ public class KeeperContainerServiceTest extends AbstractTest {
         assertEquals("OK", results.get(1L));
         assertTrue(results.get(2L), results.get(2L).contains("rejected in state DOWN"));
         verify(ok, never()).publishElectionData();
+    }
+
+    @Test
+    public void testHealthSummaryCountsPublishedHealth() {
+        Map<String, RedisKeeperServer> servers = new LinkedHashMap<>();
+        String[] states = {null, "HEALTHY", "SICK", "RECOVERED_PENDING", "RECOVERED_PENDING", "legacy"};
+        for (int i = 0; i < states.length; i++) {
+            RedisKeeperServer s = mock(RedisKeeperServer.class);
+            when(s.getCurrentKeeperMeta()).thenReturn(new KeeperMeta().setHealthState(states[i]));
+            servers.put("repl_" + i, s);
+        }
+        servers.put("repl_no_meta", mock(RedisKeeperServer.class));
+        keeperContainerService.setRedisKeeperServers(servers);
+
+        KeeperContainerHealthSummary summary = keeperContainerService.healthSummary();
+
+        assertEquals(7, summary.getKeeperCount());
+        // null, HEALTHY, unknown value and missing meta count as healthy, like election
+        assertEquals(4, summary.getHealthyKeeperCount());
+        assertEquals(1, summary.getSickKeeperCount());
+        assertEquals(2, summary.getPendingKeeperCount());
+        assertEquals(0, summary.getDownKeeperCount());
+        assertEquals(KeeperContainerHealthSummary.STATE_PENDING, summary.getState());
+
+        RedisKeeperServer down = mock(RedisKeeperServer.class);
+        when(down.getCurrentKeeperMeta()).thenReturn(new KeeperMeta().setHealthState(HealthState.DOWN.name()));
+        servers.put("repl_down", down);
+        assertEquals(KeeperContainerHealthSummary.STATE_DOWN, keeperContainerService.healthSummary().getState());
+
+        keeperContainerService.setRedisKeeperServers(new LinkedHashMap<>());
+        KeeperContainerHealthSummary empty = keeperContainerService.healthSummary();
+        assertEquals(0, empty.getKeeperCount());
+        assertEquals(KeeperContainerHealthSummary.STATE_HEALTHY, empty.getState());
     }
     @Test
     public void testRecoverTfsHealthPublishesHealthyStateImmediately() {

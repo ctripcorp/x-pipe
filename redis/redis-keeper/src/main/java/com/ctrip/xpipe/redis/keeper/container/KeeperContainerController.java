@@ -5,6 +5,7 @@ import com.ctrip.xpipe.redis.core.entity.GcOrphanStoreResult;
 import com.ctrip.xpipe.redis.core.entity.KeeperDiskInfo;
 import com.ctrip.xpipe.redis.core.entity.KeeperInstanceMeta;
 import com.ctrip.xpipe.redis.core.entity.KeeperTransMeta;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import com.ctrip.xpipe.redis.core.store.ReplId;
 import com.ctrip.xpipe.redis.keeper.RedisKeeperServer;
 import com.ctrip.xpipe.redis.keeper.exception.RedisKeeperRuntimeException;
@@ -112,6 +113,14 @@ public class KeeperContainerController extends AbstractController {
     @GetMapping(value = "/disk")
     public KeeperDiskInfo infoDisk() {
         return keeperContainerService.infoDisk();
+    }
+
+    /** Health of all keepers of this container, aggregated here: a few counters, not one entry per keeper. */
+    @GetMapping(value = "/health/summary")
+    public KeeperContainerHealthSummary healthSummary() {
+        KeeperContainerHealthSummary summary = keeperContainerService.healthSummary();
+        logger.debug("[healthSummary]{}", summary);
+        return summary;
     }
 
     /** keeper-tfs-m6 §8: handles whose close failed and are retried in the background. */
