@@ -67,4 +67,9 @@ public class DefaultKeeperCommonConfig extends AbstractConfigBean implements Kee
     public boolean isCrossRegionRateLimitEnabled() {
         return getBooleanProperty(KEY_CROSSREGION_RATE_LIMIT_ENABLED, true);
     }
+
+    @Override
+    public boolean ckSkip() {
+        return getBooleanProperty(KEY_CK_SKIP, false);
+    }
 }

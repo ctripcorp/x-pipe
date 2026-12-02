@@ -1,6 +1,5 @@
 package com.ctrip.xpipe.redis.keeper.store.ck;
 
-import com.ctrip.xpipe.api.foundation.FoundationService;
 import com.ctrip.xpipe.api.kafka.GtidKeyItem;
 import com.ctrip.xpipe.api.kafka.KafkaService;
 import com.ctrip.xpipe.config.ConfigKeyListener;
@@ -12,6 +11,7 @@ import com.ctrip.xpipe.redis.core.redis.operation.op.RedisOpItem;
 import com.ctrip.xpipe.redis.core.redis.operation.op.RedisOpMultiItem;
 import com.ctrip.xpipe.redis.core.store.ReplId;
 import com.ctrip.xpipe.redis.keeper.Keeperable;
+import com.ctrip.xpipe.redis.keeper.config.KeeperCommonConfig;
 import com.ctrip.xpipe.redis.keeper.config.KeeperConfig;
 import com.ctrip.xpipe.utils.StringUtil;
 import io.netty.channel.nio.NioEventLoopGroup;
@@ -21,13 +21,13 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 
 public class CKStore implements Keeperable {
     private static final Logger logger = LoggerFactory.getLogger(CKStore.class);
@@ -70,22 +70,30 @@ public class CKStore implements Keeperable {
     private volatile boolean isReady;
     private ConfigKeyListener configKeyListener;
 
-    // 当前机房在 keeper.ck.skip.dcs 中（如没有 kafka）：不启动、不发送，也不初始化 KafkaService
-    private volatile boolean skipDc;
+    // common.properties 中 keeper.ck.skip=true（如没有 kafka 的机房）：不启动、不发送，也不初始化 KafkaService
+    private volatile boolean ckSkipped;
+
+    private final BooleanSupplier ckSkip;
 
     public CKStore(ReplId replId, RedisOpParser redisOpParser, String address, KeeperConfig keeperConfig) {
+        this(replId, redisOpParser, address, keeperConfig, () -> false);
+    }
+
+    public CKStore(ReplId replId, RedisOpParser redisOpParser, String address, KeeperConfig keeperConfig,
+                   BooleanSupplier ckSkip) {
         this.replId = replId != null ? replId.id() : -1;
         this.redisOpParser = redisOpParser;
         this.address = address;
         this.keeperConfig = keeperConfig;
+        this.ckSkip = ckSkip != null ? ckSkip : () -> false;
     }
 
     // ========== 启动与停止 ==========
 
     public void start() {
-        if (isSkipDc()) {
-            skipDc = true;
-            logger.info("[start][skip] current dc {} in {}, ck disabled", FoundationService.DEFAULT.getDataCenter(), KeeperConfig.KEY_CK_SKIP_DCS);
+        if (isCkSkipOn()) {
+            ckSkipped = true;
+            logger.info("[start][skip] {}=true, ck disabled", KeeperCommonConfig.KEY_CK_SKIP);
             return;
         }
         if(ckStarted.compareAndSet(false,true)) {
@@ -238,7 +246,7 @@ public class CKStore implements Keeperable {
 
 
     public void sendPayloads(List<RedisOpItem> redisOpItems) {
-        if (skipDc) return;
+        if (ckSkipped) return;
         if (checkStopWriteCk()) return;
         MessageEvent event = new MessageEvent();
         event.setRedisOpItem(new RedisOpMultiItem(redisOpItems));
@@ -267,25 +275,17 @@ public class CKStore implements Keeperable {
         return !isReady || keeperConfig.stopWriteCk();
     }
 
-    private boolean isSkipDc() {
-        String currentDc = FoundationService.DEFAULT.getDataCenter();
-        if (StringUtil.isEmpty(currentDc) || keeperConfig == null) {
+    private boolean isCkSkipOn() {
+        try {
+            return ckSkip.getAsBoolean();
+        } catch (Throwable th) {
+            logger.warn("[isCkSkipOn] read {} fail, treat as not skip", KeeperCommonConfig.KEY_CK_SKIP, th);
             return false;
         }
-        Set<String> skipDcs = keeperConfig.getCkSkipDcs();
-        if (skipDcs == null) {
-            return false;
-        }
-        for (String dc : skipDcs) {
-            if (currentDc.equalsIgnoreCase(dc)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     public boolean isCkSkipped() {
-        return skipDc;
+        return ckSkipped;
     }
 
     // ------ 事务处理 ------

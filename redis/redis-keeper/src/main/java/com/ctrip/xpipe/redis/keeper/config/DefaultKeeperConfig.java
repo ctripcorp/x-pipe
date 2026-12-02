@@ -9,8 +9,6 @@ import com.ctrip.xpipe.config.DefaultPropertyConfig;
 import com.ctrip.xpipe.redis.core.config.AbstractCoreConfig;
 import com.ctrip.xpipe.redis.keeper.impl.AbstractRedisMasterReplication;
 
-import java.util.Set;
-
 import static com.ctrip.xpipe.redis.core.protocal.GapAllowedSync.DEFAULT_XSYNC_MAXGAP;
 import static com.ctrip.xpipe.redis.core.protocal.GapAllowedSync.DEFAULT_XSYNC_MAXGAP_CROSSREGION;
 
@@ -281,11 +279,6 @@ public class DefaultKeeperConfig extends AbstractCoreConfig implements KeeperCon
 	@Override
 	public boolean stopWriteCk() {
 		return getBooleanProperty(KEY_STOP_WRITE_CK, false);
-	}
-
-	@Override
-	public Set<String> getCkSkipDcs() {
-		return getSplitStringSet(getProperty(KEY_CK_SKIP_DCS, DEFAULT_CK_SKIP_DCS));
 	}
 
 	@Override

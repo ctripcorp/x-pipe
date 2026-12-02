@@ -45,4 +45,9 @@ public class TestKeeperCommonConfig implements KeeperCommonConfig {
     public boolean isCrossRegionRateLimitEnabled() {
         return false;
     }
+
+    @Override
+    public boolean ckSkip() {
+        return false;
+    }
 }

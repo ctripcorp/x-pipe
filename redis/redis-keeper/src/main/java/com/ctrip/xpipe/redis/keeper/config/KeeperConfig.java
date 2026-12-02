@@ -2,8 +2,6 @@ package com.ctrip.xpipe.redis.keeper.config;
 
 import com.ctrip.xpipe.redis.core.config.CoreConfig;
 
-import java.util.Set;
-
 /**
  * @author marsqing
  *
@@ -16,8 +14,6 @@ public interface KeeperConfig extends CoreConfig{
 	String KEY_LEAKY_BUCKET_INIT_SIZE = "leaky.bucket.init.size";
 
 	String KEY_STOP_WRITE_CK = "keeper.stop.write.ck";
-	String KEY_CK_SKIP_DCS = "keeper.ck.skip.dcs";
-	String DEFAULT_CK_SKIP_DCS = "INSRB,INSXY,CFTRB,CFTXY";
 	String KEY_CMD_BATCH_WRITE_SIZE = "keeper.cmd.batch.write.size";
 	String KEY_CMD_BATCH_FLUSH_INTERVAL_MILLIS = "keeper.cmd.batch.flush.interva.millis";
 	String KEY_CMD_BATCH_LOW_RATE_BPS = "keeper.cmd.batch.low.rate.bps";
@@ -107,9 +103,6 @@ public interface KeeperConfig extends CoreConfig{
 	boolean getRecordWrongStream();
 
 	boolean stopWriteCk();
-
-	/** 不写 CK 的机房（如没有 kafka 的机房），CKStore 在这些机房不启动也不发送 */
-	Set<String> getCkSkipDcs();
 
 	int getRedisMaxBytesLimit();
 

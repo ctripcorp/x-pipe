@@ -120,6 +120,10 @@ public class ReplDelayConfigCache extends AbstractLifecycle implements TopElemen
         return keeperCommonConfig.isCrossRegionRateLimitEnabled();
     }
 
+    public boolean isCkSkip() {
+        return keeperCommonConfig.ckSkip();
+    }
+
     @Override
     protected void doInitialize() throws Exception {
         super.doInitialize();
