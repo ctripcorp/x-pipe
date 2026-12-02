@@ -1,5 +1,6 @@
 package com.ctrip.xpipe.redis.console.service;
 
+import com.ctrip.xpipe.redis.console.model.KeepercontainerTbl;
 import com.ctrip.xpipe.redis.console.model.LogicalBuModel;
 
 import java.util.List;
@@ -34,4 +35,10 @@ public interface LogicalBuService {
      * @return true if exactly one row was updated
      */
     boolean casPriority(long id, Integer expected, Integer target);
+
+    /**
+     * Keepercontainers bound to the logical BU, one indexed query on KEEPERCONTAINER_TBL.logical_bu_id
+     * (active and not deleted only, see DAL {@code find-active-by-logical-bu-id}).
+     */
+    List<KeepercontainerTbl> findKeeperContainers(long logicalBuId);
 }

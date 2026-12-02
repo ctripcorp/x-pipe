@@ -613,7 +613,9 @@ function LogicalBuListCtl($scope, toastr, AppUtil, LogicalBuService, ClusterServ
                     idcs: bu.idcs || [],
                     state: bu.state,
                     successContainerCount: bu.successContainerCount || 0,
-                    containerCount: bu.containerCount || 0
+                    containerCount: bu.containerCount || 0,
+                    successKeeperCount: bu.successKeeperCount || 0,
+                    keeperCount: bu.keeperCount || 0
                 };
             });
         });
