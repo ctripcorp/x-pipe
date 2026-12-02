@@ -809,23 +809,20 @@ public class LogicalBuKeeperOpsService {
                     "no MetaServer result");
         }
         List<DcMetaReloadResult> bad = new ArrayList<>();
-        boolean anyFailed = false;
         for (DcMetaReloadResult r : results) {
-            if (r.getStatus() == null || !r.getStatus().isSuccess()) {
+            if (!r.isSuccess()) {
                 bad.add(r);
-                anyFailed |= r.getStatus() == null || r.getStatus() == DcMetaReloadResult.Status.FAILED;
             }
         }
         if (bad.isEmpty()) {
             return null;
         }
-        // the instances that did not apply, by their own address (the entry instance may be fine)
+        // the instances whose meta is not live, by their own address (the entry instance may be fine)
         List<String> badAddresses = new ArrayList<>();
         for (DcMetaReloadResult r : bad) {
             badAddresses.add(r.getAddress() == null ? "server_" + r.getServerId() : r.getAddress());
         }
-        return new OpFailure(OpLayer.META_SERVER, OpStage.NOTIFY_META,
-                anyFailed ? OpErrorCode.META_ERROR : OpErrorCode.META_RELOAD_NOT_APPLIED,
+        return new OpFailure(OpLayer.META_SERVER, OpStage.NOTIFY_META, OpErrorCode.META_ERROR,
                 String.join(",", badAddresses), dc, bad.toString());
     }
 

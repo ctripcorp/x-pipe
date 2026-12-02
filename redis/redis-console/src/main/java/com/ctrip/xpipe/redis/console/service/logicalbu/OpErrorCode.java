@@ -24,7 +24,6 @@ public enum OpErrorCode {
     META_UNREACHABLE("MetaServer 无法连接"),
     META_HTTP_ERROR("MetaServer 返回错误"),
     META_ERROR("调用 MetaServer 失败"),
-    META_RELOAD_NOT_APPLIED("MetaServer 未应用新元数据（刚有其他变更或变更过多），定时刷新后再生效"),
     META_RELOAD_UNSUPPORTED("MetaServer 版本不支持立即刷新，已改库，定时刷新（默认 60s）后生效"),
 
     // KEEPER
