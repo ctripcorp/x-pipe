@@ -36,6 +36,20 @@ public class LayeredCallerTest {
                 OpLayer.CONSOLE_DB, OpErrorCode.DB_UNAVAILABLE);
     }
 
+    /** c3p0 found no free connection (pooled ones hang on a dead DB): never ran, so not DB_TIMEOUT. */
+    @Test
+    public void testDbPoolCheckoutTimeoutIsUnavailable() {
+        Throwable th = new ServerException("x", new DalException("dal", new SQLException(
+                "An attempt by a client to checkout a Connection has timed out.",
+                new com.mchange.v2.resourcepool.TimeoutException("A client timed out while waiting to acquire a resource"))));
+        assertDb(th, OpLayer.CONSOLE_DB, OpErrorCode.DB_UNAVAILABLE);
+
+        Throwable down = new ServerException("x", new DalException("dal", new SQLException("Connections could not be acquired",
+                new com.mchange.v2.resourcepool.ResourcePoolException(
+                        "A ResourcePool cannot acquire a new resource -- the factory or source appears to be down."))));
+        assertDb(down, OpLayer.CONSOLE_DB, OpErrorCode.DB_UNAVAILABLE);
+    }
+
     @Test
     public void testDbOtherSqlError() {
         assertDb(new ServerException("x", new SQLException("syntax")), OpLayer.CONSOLE_DB, OpErrorCode.DB_ERROR);

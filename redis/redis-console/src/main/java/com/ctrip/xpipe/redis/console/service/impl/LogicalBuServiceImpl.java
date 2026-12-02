@@ -339,6 +339,12 @@ public class LogicalBuServiceImpl extends AbstractConsoleService<LogicalBuTblDao
         return keeperContainers.stream().map(this::toKeeperContainerModel).collect(Collectors.toList());
     }
 
+    @Override
+    public List<KeepercontainerTbl> findKeeperContainers(long logicalBuId) {
+        List<KeepercontainerTbl> containers = loadKeeperContainerTbls(logicalBuId);
+        return containers == null ? Collections.emptyList() : containers;
+    }
+
     private List<KeepercontainerTbl> loadKeeperContainerTbls(long logicalBuId) {
         return queryHandler.handleQuery(new DalQuery<List<KeepercontainerTbl>>() {
             @Override

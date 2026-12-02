@@ -67,6 +67,12 @@ public final class LayeredCaller {
     }
 
     /**
+     * c3p0 pool could not hand out a connection: checkout timed out ({@code TimeoutException}) or the pool gave up
+     * acquiring new ones ("the factory or source appears to be down"). Both are subclasses of this.
+     */
+    static final String C3P0_POOL_FAILURE = "com.mchange.v2.resourcepool.ResourcePoolException";
+
+    /**
      * Console DAL wraps SQL errors as ServerException → DalException → SQLException → SocketException,
      * so the decision is made on the cause chain, not the top-level type.
      */
@@ -77,6 +83,11 @@ public final class LayeredCaller {
         }
         if (find(th, DataNotFoundException.class) != null) {
             return OpFailure.console(stage, OpErrorCode.DATA_NOT_FOUND, scope, detail);
+        }
+        if (hasClassNamed(th, C3P0_POOL_FAILURE)) {
+            // no connection from the pool (pooled ones hang on a dead DB, or acquiring new ones fails): the statement
+            // never ran, so not DB_TIMEOUT, which means "may have committed"
+            return new OpFailure(OpLayer.CONSOLE_DB, stage, OpErrorCode.DB_UNAVAILABLE, DB_TARGET, scope, detail);
         }
         if (find(th, SQLTimeoutException.class) != null || find(th, InterruptedIOException.class) != null) {
             return new OpFailure(OpLayer.CONSOLE_DB, stage, OpErrorCode.DB_TIMEOUT, DB_TARGET, scope, detail);
