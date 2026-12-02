@@ -147,7 +147,8 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 		try {
 			if (consoleService != null) {
 				Pulled pulled = pull();
-				apply(pulled.getDcMeta(), pulled.getLoadTime());
+				// not applied (recent cluster modify, too many changes) is logged inside; the next round retries
+				applyAndReport(pulled.getDcMeta(), pulled.getLoadTime());
 			}
 		} catch (Throwable th) {
 			logger.error("[run]" + th.getMessage());
@@ -166,32 +167,44 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 	}
 
 	@Override
-	public ReloadStatus apply(DcMeta future, long metaLoadTime) {
+	public void apply(DcMeta future, long metaLoadTime) {
+		String notApplied = applyAndReport(future, metaLoadTime);
+		if (notApplied != null) {
+			throw new IllegalStateException(notApplied);
+		}
+	}
+
+	/** @return null when {@code future} is live afterwards, otherwise why it was not applied */
+	private String applyAndReport(DcMeta future, long metaLoadTime) {
 		synchronized (refreshLock) {
 			if (metaLoadTime < lastAppliedLoadTime) {
 				logger.info("[apply][ignore older meta]loadTime={}, lastApplied={}", metaLoadTime, lastAppliedLoadTime);
-				return ReloadStatus.NO_CHANGE;
+				return null;
 			}
 			DcMeta current = dcMetaManager.get().getDcMeta();
-			ReloadStatus status = changeDcMeta(current, future, metaLoadTime);
+			String notApplied = changeDcMeta(current, future, metaLoadTime);
 			checkRouteChange(current, future);
-			if (status == ReloadStatus.APPLIED || status == ReloadStatus.NO_CHANGE) {
+			if (notApplied == null) {
 				lastAppliedLoadTime = metaLoadTime;
 			}
-			return status;
+			return notApplied;
 		}
 	}
+
 	private DcMeta loadMetaFromConsole() {
 		Set<String> types = metaServerConfig.getOwnClusterType();
 		return consoleService.getDcMeta(currentDc, types);
 	}
 
+	static final String NOT_APPLIED_RECENT_MODIFY = "skipped: cluster modified after the pull started, next refresh applies";
+
+	/** @return null when {@code future} is live (applied, or nothing differed), otherwise why it was not applied */
 	@VisibleForTesting
-	protected ReloadStatus changeDcMeta(DcMeta current, DcMeta future, final long metaLoadTime) {
+	protected String changeDcMeta(DcMeta current, DcMeta future, final long metaLoadTime) {
 
 		if (!mayMetaUpdateFromConsole(metaLoadTime)) {
 			logger.info("[run][skip change dc meta]" + META_MODIFY_JUST_NOW_TEMPLATE, metaModifyTime.get(), metaLoadTime);
-			return ReloadStatus.SKIPPED_RECENT_MODIFY;
+			return NOT_APPLIED_RECENT_MODIFY;
 		}
 
 		KeeperPriorityUtils.normalizeDcMeta(future);
@@ -204,7 +217,7 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 			logger.error("[run][modify count size too big]{}, {}, {}", META_MODIFY_PROTECT_COUNT,
 					dcMetaComparator.totalChangedCount(), dcMetaComparator);
 			EventMonitor.DEFAULT.logAlertEvent("remove too many:" + dcMetaComparator.totalChangedCount());
-			return ReloadStatus.REJECTED_TOO_MANY;
+			return "rejected: " + dcMetaComparator.totalChangedCount() + " changes exceed " + META_MODIFY_PROTECT_COUNT;
 		}
 
 		DcMetaManager newDcMetaManager = DefaultDcMetaManager.buildFromDcMeta(future);
@@ -218,7 +231,7 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 
 		if (!dcMetaUpdated) {
 			logger.info("[run][skip change dc meta]" + META_MODIFY_JUST_NOW_TEMPLATE, metaModifyTime, metaLoadTime);
-			return ReloadStatus.SKIPPED_RECENT_MODIFY;
+			return NOT_APPLIED_RECENT_MODIFY;
 		}
 
 		logger.info("[run][change dc meta]");
@@ -230,9 +243,8 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 					StringUtil.join(",", (comparator) -> comparator.idDesc(), dcMetaComparator.getMofified()))
 			);
 			notifyObservers(dcMetaComparator);
-			return ReloadStatus.APPLIED;
 		}
-		return ReloadStatus.NO_CHANGE;
+		return null;
 	}
 
 	private int drClusterNums(DcMetaComparator comparator) {
