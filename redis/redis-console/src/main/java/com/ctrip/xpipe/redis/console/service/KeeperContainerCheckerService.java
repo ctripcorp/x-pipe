@@ -2,9 +2,11 @@ package com.ctrip.xpipe.redis.console.service;
 
 import com.ctrip.xpipe.redis.core.entity.KeeperDiskInfo;
 import com.ctrip.xpipe.redis.core.entity.KeeperInstanceMeta;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import org.springframework.web.client.RestClientException;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Console 直连 KeeperContainer 的服务接口
@@ -37,4 +39,13 @@ public interface KeeperContainerCheckerService {
      * @return "OK" on success, otherwise the reason given by the keepercontainer
      */
     String recoverHealthState(String dcName, String ip, String hostname, int port, Long replId);
+
+    /**
+     * POST /keepers/health/recover/all: {@link #recoverHealthState} for every keeper of the keepercontainer in one call.
+     * @return replId → "OK", or the reason that keeper was not recovered
+     */
+    Map<Long, String> recoverAllHealthState(String dcName, String ip, String hostname, int port);
+
+    /** GET /keepers/health/summary: health of all keepers of the keepercontainer, counted by the keepercontainer. */
+    KeeperContainerHealthSummary getHealthSummary(String dcName, String ip, String hostname, int port);
 }

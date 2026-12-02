@@ -24,7 +24,7 @@ public class LogicalBuOpResult {
     private Integer priorityAfter;
     /** IDCs hosting this BU's TFS keepercontainers, i.e. the IDCs whose MetaServers were asked to reload. */
     private Set<String> idcs = new TreeSet<>();
-    /** resetHealth only: keepers asked to recover / keepers that answered OK */
+    /** resetHealth only: keepers asked to recover / keepers whose recovery was accepted ("OK") */
     private Integer keeperCount;
     private Integer successKeeperCount;
     /** resetHealth: TFS keepercontainers of the BU */

@@ -8,6 +8,7 @@ public enum OpErrorCode {
     UNSUPPORTED_OPERATION("不支持的操作"),
     LOGICAL_BU_NOT_FOUND("逻辑 BU 不存在"),
     OPERATION_CONFLICT("该逻辑 BU 已有任务在执行"),
+    NOT_EXECUTED("同批其他逻辑 BU 失败或已有任务在执行，未执行"),
     DATA_NOT_FOUND("元数据不存在"),
     PRIORITY_STALE("Priority 已被并发修改"),
     INTERNAL_ERROR("Console 内部错误"),

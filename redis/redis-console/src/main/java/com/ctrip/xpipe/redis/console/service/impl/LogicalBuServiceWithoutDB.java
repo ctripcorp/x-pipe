@@ -113,6 +113,11 @@ public class LogicalBuServiceWithoutDB implements LogicalBuService {
     }
 
     @Override
+    public List<com.ctrip.xpipe.redis.console.model.KeepercontainerTbl> findKeeperContainers(long logicalBuId) {
+        throw new UnsupportedOperationException();
+    }
+
+    @Override
     public long resolveLogicalBuIdForCluster(String clusterName, long clusterOrgId) {
         if (clusterOrgId <= 0 || StringUtil.isEmpty(clusterName)) {
             return 0L;

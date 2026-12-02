@@ -7,12 +7,10 @@ import com.ctrip.xpipe.redis.console.model.KeepercontainerTbl;
 import com.ctrip.xpipe.redis.console.model.LogicalBuModel;
 import com.ctrip.xpipe.redis.console.service.DcService;
 import com.ctrip.xpipe.redis.console.service.KeeperContainerCheckerService;
-import com.ctrip.xpipe.redis.console.service.KeeperContainerService;
 import com.ctrip.xpipe.redis.console.service.LogicalBuService;
 import com.ctrip.xpipe.redis.console.util.MetaServerConsoleServiceManagerWrapper;
-import com.ctrip.xpipe.redis.core.entity.KeeperInstanceMeta;
 import com.ctrip.xpipe.redis.core.keeper.KeeperDiskTypeUtils;
-import com.ctrip.xpipe.redis.core.meta.HealthState;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import com.ctrip.xpipe.redis.core.metaserver.DcMetaReloadResult;
 import com.ctrip.xpipe.utils.VisibleForTesting;
 import com.ctrip.xpipe.utils.XpipeThreadFactory;
@@ -25,6 +23,7 @@ import org.springframework.web.client.HttpStatusCodeException;
 import javax.annotation.PostConstruct;
 import javax.annotation.PreDestroy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -33,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -54,8 +54,8 @@ import java.util.concurrent.TimeoutException;
  * </ul>
  *
  * <ol>
- *     <li>LOAD (once per request): keepercontainers and dc names. The IDCs of a BU are the IDCs of its TFS
- *     keepercontainers.</li>
+ *     <li>LOAD: dc names once per request; the TFS keepercontainers of each BU by one indexed query on
+ *     KEEPERCONTAINER_TBL.logical_bu_id. The IDCs of a BU are the IDCs of its TFS keepercontainers.</li>
  *     <li>UPDATE_DB (per BU, BUs in parallel): CAS LOGICAL_BU_TBL.priority to the target (skipped when already there).</li>
  *     <li>NOTIFY_META (once per IDC, after all BUs updated): {@code POST /api/dcmeta/reload} so every MetaServer of
  *     the IDC pulls DcMeta now through its periodic-refresh path. MetaServer re-elects priority-changed shards through
@@ -74,16 +74,18 @@ public class LogicalBuKeeperOpsService {
     static final int BU_CONCURRENCY = 4;
     /** MetaServer side: jitter + getDcMeta + retry + peer fan-out; client read timeout is 60s. */
     static final long RELOAD_WAIT_MILLI = 90_000;
-    static final int KEEPER_CONCURRENCY = 8;
-    static final long KEEPER_WAIT_BASE_MILLI = 30_000;
-    static final long KEEPER_WAIT_PER_CALL_MILLI = 100;
+    /**
+     * keepercontainer HTTP calls (state listing, recover/all) run on this many threads, shared by all requests.
+     * One call per container, so a few dozen threads cover a large BU even when some containers are slow.
+     */
+    static final int KEEPER_CONCURRENCY = Integer.getInteger("logicalbu.ops.keeper.concurrency", 32);
+    /** One keepercontainer call at worst: connect 1.2s + read 6s, retried once (AbstractService defaults). */
+    static final long KEEPER_CALL_WORST_MILLI = 15_000;
+    static final long KEEPER_WAIT_MARGIN_MILLI = 15_000;
     static final String RECOVER_OK = "OK";
 
     @Autowired
     private LogicalBuService logicalBuService;
-
-    @Autowired
-    private KeeperContainerService keeperContainerService;
 
     @Autowired
     private DcService dcService;
@@ -102,7 +104,7 @@ public class LogicalBuKeeperOpsService {
     /** Per-BU DB updates and per-IDC reloads; the two phases never wait on tasks of their own phase. */
     private ExecutorService executor;
 
-    /** keepercontainer HTTP calls (list + recover), shared by all BUs of all requests */
+    /** keepercontainer HTTP calls (list + recover/all), shared by all BUs of all requests */
     private ExecutorService keeperExecutor;
 
     @PostConstruct
@@ -111,6 +113,28 @@ public class LogicalBuKeeperOpsService {
         keeperExecutor = Executors.newFixedThreadPool(KEEPER_CONCURRENCY, XpipeThreadFactory.create("LogicalBuKeeperOps-keeper"));
     }
 
+    /**
+     * One keepercontainer HTTP call on {@link #keeperExecutor}. The pool size bounds the calls in flight; ZK writes
+     * are not paced here: keepers publish health within their own per-container budget.
+     */
+    private <T> Future<T> submitKeeperCall(OpStage stage, KeepercontainerTbl container, String dc,
+                                           java.util.function.Supplier<T> call) {
+        return keeperExecutor.submit(() -> LayeredCaller.keeper(stage, containerTarget(container), dc, call));
+    }
+
+    /**
+     * Waiting for {@code calls} keepercontainer calls: they run {@link #KEEPER_CONCURRENCY} at a time, each at most
+     * {@link #KEEPER_CALL_WORST_MILLI}, plus a margin for calls of other requests queued in front.
+     */
+    @VisibleForTesting
+    static long keeperWaitMilli(int calls) {
+        long rounds = (calls + KEEPER_CONCURRENCY - 1) / KEEPER_CONCURRENCY;
+        return rounds * KEEPER_CALL_WORST_MILLI + KEEPER_WAIT_MARGIN_MILLI;
+    }
+
+    private static long keeperDeadline(int calls) {
+        return System.currentTimeMillis() + keeperWaitMilli(calls);
+    }
     @PreDestroy
     public void destroy() {
         if (executor != null) {
@@ -132,40 +156,110 @@ public class LogicalBuKeeperOpsService {
     }
 
     /**
-     * Reset TFS keeper health of the BUs: list keepers of every TFS keepercontainer of the BU, then ask each
-     * keepercontainer to recover them (RECOVERED_PENDING → HEALTHY; HEALTHY is a no-op; DOWN / SICK are rejected).
+     * Reset TFS keeper health of the BUs: one {@code POST /keepers/health/recover/all} per TFS keepercontainer of the
+     * BU, containers in parallel (RECOVERED_PENDING → HEALTHY; HEALTHY is a no-op; DOWN / SICK are rejected).
+     * The keepercontainer accepts and publishes HEALTHY in batches within its own publish budget, so a container with
+     * thousands of keepers is one short call and does not re-elect them all at once.
      * LOGICAL_BU_TBL.priority is not touched, so with priority 0 the recovered TFS keepers stay backup.
+     *
+     * <p>The BUs of one request run one after another, in request order; a BU is done when every container answered
+     * (accepted, not yet published). A call failure (container unreachable / timeout, DB error, internal error) stops
+     * the request: the remaining BUs are not run ({@link OpErrorCode#NOT_EXECUTED}). Keepers rejected for their state
+     * (DOWN / SICK) are reported but do not stop it. All BUs of the request are locked up front: if any is busy,
+     * none runs.
      */
     public KeeperOpResult resetHealth(KeeperOpRequest request) {
         validate(request);
-        Set<Long> ids = new LinkedHashSet<>(request.getLogicalBuIds());
-        SharedContext ctx = loadShared();
+        List<Long> ids = new ArrayList<>(new LinkedHashSet<>(request.getLogicalBuIds()));
 
-        Map<Long, Future<LogicalBuOpResult>> futures = new LinkedHashMap<>();
+        List<Long> busy = new ArrayList<>();
+        List<Long> locked = new ArrayList<>();
         for (Long id : ids) {
-            futures.put(id, executor.submit(() -> resetHealthOne(id, ctx)));
+            (runningLogicalBus.add(id) ? locked : busy).add(id);
         }
-        List<LogicalBuOpResult> results = new ArrayList<>();
-        for (Map.Entry<Long, Future<LogicalBuOpResult>> entry : futures.entrySet()) {
-            try {
-                results.add(entry.getValue().get());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                results.add(internalError(entry.getKey(), e));
-            } catch (ExecutionException e) {
-                results.add(internalError(entry.getKey(), e.getCause()));
+        try {
+            List<LogicalBuOpResult> results = new ArrayList<>();
+            if (!busy.isEmpty()) {
+                for (Long id : ids) {
+                    results.add(busy.contains(id)
+                            ? blocked(id, OpErrorCode.OPERATION_CONFLICT, null)
+                            : blocked(id, OpErrorCode.NOT_EXECUTED, "busy logical BU " + busy));
+                }
+                fillMissingNames(results);
+                return KeeperOpResult.of(results);
             }
+
+            SharedContext ctx = loadShared();
+            Long stoppedAt = null;
+            for (Long id : ids) {
+                if (stoppedAt != null) {
+                    results.add(blocked(id, OpErrorCode.NOT_EXECUTED, "logical BU " + stoppedAt + " failed"));
+                    continue;
+                }
+                LogicalBuOpResult result = resetHealthOne(id, ctx);
+                results.add(result);
+                if (stopsBatch(result)) {
+                    stoppedAt = id;
+                }
+            }
+            fillMissingNames(results);
+            return KeeperOpResult.of(results);
+        } finally {
+            runningLogicalBus.removeAll(locked);
         }
-        return KeeperOpResult.of(results);
     }
 
+    /** Anything but "some keepers were rejected for their state" stops the rest of the request. */
+    private static boolean stopsBatch(LogicalBuOpResult result) {
+        if (result.getState() == LogicalBuOpResult.State.SUCCESS) {
+            return false;
+        }
+        for (OpFailure failure : result.getFailures()) {
+            if (failure.getCode() != OpErrorCode.RECOVERY_REJECTED) {
+                return true;
+            }
+        }
+        return result.getFailures().isEmpty();
+    }
+
+    private static LogicalBuOpResult blocked(long logicalBuId, OpErrorCode code, String detail) {
+        LogicalBuOpResult result = new LogicalBuOpResult(logicalBuId);
+        result.addFailure(OpFailure.console(OpStage.LOAD, code, null, detail));
+        result.finish(LogicalBuOpResult.State.BLOCKED);
+        return result;
+    }
+
+    /**
+     * BUs that never ran (busy / not executed / DB down at load) have no name yet: one name lookup for them so the
+     * page shows names, not ids. Nothing is queried when every BU already has its name.
+     */
+    private void fillMissingNames(List<LogicalBuOpResult> results) {
+        Set<Long> missing = new HashSet<>();
+        for (LogicalBuOpResult r : results) {
+            for (OpFailure failure : r.getFailures()) {
+                if (failure.getLayer() == OpLayer.CONSOLE_DB) {
+                    // DB is failing: another query would only add one more timeout to the answer
+                    return;
+                }
+            }
+            if (r.getLogicalBuName() == null) {
+                missing.add(r.getLogicalBuId());
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+        Map<Long, String> names = loadBuNames(missing);
+        for (LogicalBuOpResult r : results) {
+            if (r.getLogicalBuName() == null) {
+                r.setLogicalBuName(names.get(r.getLogicalBuId()));
+            }
+        }
+    }
+
+    /** One BU; the caller holds the BU lock. */
     private LogicalBuOpResult resetHealthOne(long logicalBuId, SharedContext ctx) {
         LogicalBuOpResult result = new LogicalBuOpResult(logicalBuId);
-        if (!runningLogicalBus.add(logicalBuId)) {
-            result.addFailure(OpFailure.console(OpStage.LOAD, OpErrorCode.OPERATION_CONFLICT, null, null));
-            result.finish(LogicalBuOpResult.State.BLOCKED);
-            return result;
-        }
         try {
             if (ctx.loadFailure != null) {
                 result.addFailure(ctx.loadFailure);
@@ -181,7 +275,14 @@ public class LogicalBuKeeperOpsService {
             result.setPriorityBefore(logicalBu.getPriority());
             result.setPriorityAfter(logicalBu.getPriority());
 
-            List<KeepercontainerTbl> containers = tfsContainersOf(logicalBuId, ctx);
+            List<KeepercontainerTbl> containers;
+            try {
+                containers = tfsContainersOf(logicalBuId, ctx);
+            } catch (KeeperOpException e) {
+                result.addFailure(e.getFailure());
+                result.finish(LogicalBuOpResult.State.BLOCKED);
+                return result;
+            }
             for (KeepercontainerTbl container : containers) {
                 String dc = ctx.dcNames.get(container.getKeepercontainerDc());
                 if (dc != null) {
@@ -197,104 +298,82 @@ public class LogicalBuKeeperOpsService {
             result.finish(LogicalBuOpResult.State.FAILED);
             return result;
         } finally {
-            runningLogicalBus.remove(logicalBuId);
-            logger.info("[resetHealth][{}] state={}, keepers={}/{}, failures={}", logicalBuId, result.getState(),
-                    result.getSuccessKeeperCount(), result.getKeeperCount(), result.getFailures());
+            logger.info("[resetHealth][{}] state={}, keepers={}, failures={}", logicalBuId, result.getState(),
+                    result.getKeeperCount(), result.getFailures());
         }
     }
 
-    /** step 1: list keepers per container (parallel); step 2: recover each keeper (parallel, bounded) */
-    private void recoverContainers(List<KeepercontainerTbl> containers, SharedContext ctx, LogicalBuOpResult result)
-            throws InterruptedException {
-        Map<KeepercontainerTbl, Future<List<KeeperInstanceMeta>>> lists = new LinkedHashMap<>();
+    /**
+     * One recover/all per TFS container, in parallel. Keepers that were not recovered (DOWN / SICK / not started ...)
+     * are grouped per container and reason, so a container with thousands of keepers stays a few lines.
+     */
+    private void recoverContainers(List<KeepercontainerTbl> containers, SharedContext ctx,
+                                   LogicalBuOpResult result) throws InterruptedException {
+        Map<KeepercontainerTbl, Future<Map<Long, String>>> calls = new LinkedHashMap<>();
         for (KeepercontainerTbl container : containers) {
             String dc = ctx.dcNames.get(container.getKeepercontainerDc());
-            lists.put(container, keeperExecutor.submit(() -> LayeredCaller.keeper(OpStage.RECOVER_HEALTH,
-                    containerTarget(container), dc, () -> keeperContainerCheckerService.getAllKeepers(dc,
+            calls.put(container, submitKeeperCall(OpStage.RECOVER_HEALTH,
+                    container, dc, () -> keeperContainerCheckerService.recoverAllHealthState(dc,
                             container.getKeepercontainerIp(), container.getKeepercontainerHostName(),
-                            container.getKeepercontainerPort()))));
+                            container.getKeepercontainerPort())));
         }
 
-        long listDeadline = System.currentTimeMillis() + KEEPER_WAIT_BASE_MILLI
-                + containers.size() * KEEPER_WAIT_PER_CALL_MILLI;
         result.setContainerCount(containers.size());
-        // containers whose keeper list could not be loaded never count as successful
-        Set<String> failedContainers = new HashSet<>();
-        Map<String, Future<OpFailure>> recovers = new LinkedHashMap<>();
-        for (Map.Entry<KeepercontainerTbl, Future<List<KeeperInstanceMeta>>> entry : lists.entrySet()) {
+        long deadline = keeperDeadline(containers.size());
+        int keepers = 0;
+        int accepted = 0;
+        int okContainers = 0;
+        for (Map.Entry<KeepercontainerTbl, Future<Map<Long, String>>> entry : calls.entrySet()) {
             KeepercontainerTbl container = entry.getKey();
             String dc = ctx.dcNames.get(container.getKeepercontainerDc());
             String target = containerTarget(container);
-            List<KeeperInstanceMeta> keepers;
+            Map<Long, String> answers;
             try {
-                keepers = entry.getValue().get(Math.max(1, listDeadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+                answers = entry.getValue().get(Math.max(1, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
             } catch (TimeoutException e) {
                 entry.getValue().cancel(true);
                 result.addFailure(new OpFailure(OpLayer.KEEPER, OpStage.RECOVER_HEALTH, OpErrorCode.KEEPER_TIMEOUT,
-                        target, dc, "list keepers timeout"));
-                failedContainers.add(target);
+                        target, dc, "recover/all timeout"));
                 continue;
             } catch (ExecutionException e) {
                 result.addFailure(toKeeperFailure(e.getCause(), target, dc));
-                failedContainers.add(target);
                 continue;
             }
-            if (keepers == null) {
-                continue;
-            }
-            for (KeeperInstanceMeta keeper : keepers) {
-                Long replId = keeper.getReplId();
-                if (replId == null) {
+            Map<String, List<Long>> rejected = new TreeMap<>();
+            for (Map.Entry<Long, String> answer : answers == null ? Collections.<Long, String>emptyMap().entrySet() : answers.entrySet()) {
+                keepers++;
+                String reason = answer.getValue() == null ? "no reason" : answer.getValue().trim();
+                if (RECOVER_OK.equals(reason)) {
+                    accepted++;
                     continue;
                 }
-                String scope = dc + "/replId_" + replId;
-                recovers.put(target + "#" + replId, keeperExecutor.submit(() -> recoverOne(container, dc, target, scope, replId)));
+                // reasons name the keeper (repl_<id>): strip it so equal reasons group together
+                rejected.computeIfAbsent(reason.replace("repl_" + answer.getKey(), "<keeper>"), r -> new ArrayList<>())
+                        .add(answer.getKey());
+            }
+            for (Map.Entry<String, List<Long>> group : rejected.entrySet()) {
+                result.addFailure(new OpFailure(OpLayer.KEEPER, OpStage.RECOVER_HEALTH, OpErrorCode.RECOVERY_REJECTED,
+                        target, dc, describe(group.getKey(), group.getValue())));
+            }
+            if (rejected.isEmpty()) {
+                okContainers++;
             }
         }
-
-        result.setKeeperCount(recovers.size());
-        long recoverDeadline = System.currentTimeMillis() + KEEPER_WAIT_BASE_MILLI
-                + recovers.size() * KEEPER_WAIT_PER_CALL_MILLI;
-        int success = 0;
-        for (Map.Entry<String, Future<OpFailure>> entry : recovers.entrySet()) {
-            String target = entry.getKey().substring(0, entry.getKey().lastIndexOf('#'));
-            OpFailure failure;
-            try {
-                failure = entry.getValue().get(Math.max(1, recoverDeadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
-            } catch (TimeoutException e) {
-                entry.getValue().cancel(true);
-                failure = new OpFailure(OpLayer.KEEPER, OpStage.RECOVER_HEALTH, OpErrorCode.KEEPER_TIMEOUT,
-                        target, entry.getKey(), "recover timeout");
-            } catch (ExecutionException e) {
-                failure = toKeeperFailure(e.getCause(), target, entry.getKey());
-            }
-            if (failure == null) {
-                success++;
-            } else {
-                result.addFailure(failure);
-                failedContainers.add(target);
-            }
-        }
-        result.setSuccessKeeperCount(success);
-        int successContainers = 0;
-        for (KeepercontainerTbl container : containers) {
-            if (!failedContainers.contains(containerTarget(container))) {
-                successContainers++;
-            }
-        }
-        result.setSuccessContainerCount(successContainers);
+        result.setKeeperCount(keepers);
+        // "OK" = accepted; the keepercontainer publishes HEALTHY in batches afterwards
+        result.setSuccessKeeperCount(accepted);
+        result.setSuccessContainerCount(okContainers);
     }
 
-    /** @return null when the keepercontainer answered exactly "OK" */
-    private OpFailure recoverOne(KeepercontainerTbl container, String dc, String target, String scope, Long replId) {
-        String answer = LayeredCaller.keeper(OpStage.RECOVER_HEALTH, target, scope,
-                () -> keeperContainerCheckerService.recoverHealthState(dc, container.getKeepercontainerIp(),
-                        container.getKeepercontainerHostName(), container.getKeepercontainerPort(), replId));
-        if (answer != null && RECOVER_OK.equals(answer.trim())) {
-            return null;
+    static final int SAMPLE_REPL_IDS = 10;
+
+    private static String describe(String reason, List<Long> replIds) {
+        StringBuilder sb = new StringBuilder().append(replIds.size()).append(" keeper(s): ").append(reason)
+                .append(", e.g. ");
+        for (int i = 0; i < Math.min(SAMPLE_REPL_IDS, replIds.size()); i++) {
+            sb.append(i == 0 ? "" : ",").append("replId_").append(replIds.get(i));
         }
-        // e.g. "Recover health for ... rejected in state SICK" / "keeper doesn't exist"
-        return new OpFailure(OpLayer.KEEPER, OpStage.RECOVER_HEALTH, OpErrorCode.RECOVERY_REJECTED, target, scope, answer);
+        return sb.toString();
     }
 
     private OpFailure toKeeperFailure(Throwable cause, String target, String scope) {
@@ -310,29 +389,44 @@ public class LogicalBuKeeperOpsService {
         return "keepercontainer@" + host + ":" + container.getKeepercontainerPort();
     }
 
+    /**
+     * TFS keepercontainers of the BU: one indexed query per BU ({@link LogicalBuService#findKeeperContainers},
+     * active and not deleted), loaded once per request. Throws {@link KeeperOpException} when the DB fails.
+     */
     private List<KeepercontainerTbl> tfsContainersOf(long logicalBuId, SharedContext ctx) {
-        List<KeepercontainerTbl> result = new ArrayList<>();
-        for (KeepercontainerTbl container : ctx.containers) {
-            if (container.getLogicalBuId() == logicalBuId
-                    && KeeperDiskTypeUtils.isTfs(container.getKeepercontainerDiskType())) {
-                result.add(container);
+        List<KeepercontainerTbl> cached = ctx.containersByBu.get(logicalBuId);
+        if (cached != null) {
+            return cached;
+        }
+        Map<Long, KeepercontainerTbl> unique = new LinkedHashMap<>();
+        List<KeepercontainerTbl> loaded = LayeredCaller.db(OpStage.LOAD, null,
+                () -> logicalBuService.findKeeperContainers(logicalBuId));
+        if (loaded != null) {
+            for (KeepercontainerTbl container : loaded) {
+                if (!container.isDeleted() && KeeperDiskTypeUtils.isTfs(container.getKeepercontainerDiskType())) {
+                    unique.putIfAbsent(container.getKeepercontainerId(), container);
+                }
             }
         }
+        List<KeepercontainerTbl> result = new ArrayList<>(unique.values());
+        ctx.containersByBu.put(logicalBuId, result);
         return result;
     }
 
     /**
-     * Read-only: for each BU, ask every TFS keepercontainer for its keepers ({@code GET /keepers}) and classify the
-     * container by the worst published keeper health: DOWN &gt; PENDING &gt; HEALTHY; UNKNOWN when it cannot be asked.
-     * One HTTP call per container, no DB query per keeper. No BU lock: it can run next to a switch.
+     * Read-only: for each BU, ask every TFS keepercontainer for its aggregated keeper health
+     * ({@code GET /keepers/health/summary}, a few counters per container). UNKNOWN when it cannot be asked or does
+     * not support the summary yet. One HTTP call per container, no DB query per keeper. No BU lock: it can run next
+     * to a switch.
      */
     public KeeperStateResult keeperState(KeeperOpRequest request) {
         validate(request);
         SharedContext ctx = loadShared();
         KeeperStateResult response = new KeeperStateResult();
 
-        Map<KeepercontainerTbl, Future<List<KeeperInstanceMeta>>> lists = new LinkedHashMap<>();
+        Map<KeepercontainerTbl, Future<KeeperContainerHealthSummary>> summaries = new LinkedHashMap<>();
         Map<Long, KeeperStateResult.BuState> byBu = new LinkedHashMap<>();
+        Map<KeepercontainerTbl, KeeperStateResult.BuState> containerBu = new HashMap<>();
         for (Long id : new LinkedHashSet<>(request.getLogicalBuIds())) {
             KeeperStateResult.BuState bu = new KeeperStateResult.BuState(id);
             byBu.put(id, bu);
@@ -341,12 +435,20 @@ public class LogicalBuKeeperOpsService {
                 bu.setFailure(ctx.loadFailure);
                 continue;
             }
-            for (KeepercontainerTbl container : tfsContainersOf(id, ctx)) {
+            List<KeepercontainerTbl> containers;
+            try {
+                containers = tfsContainersOf(id, ctx);
+            } catch (KeeperOpException e) {
+                bu.setFailure(e.getFailure());
+                continue;
+            }
+            for (KeepercontainerTbl container : containers) {
                 String dc = ctx.dcNames.get(container.getKeepercontainerDc());
-                lists.put(container, keeperExecutor.submit(() -> LayeredCaller.keeper(OpStage.LOAD,
-                        containerTarget(container), dc, () -> keeperContainerCheckerService.getAllKeepers(dc,
+                containerBu.put(container, bu);
+                summaries.put(container, submitKeeperCall(OpStage.LOAD,
+                        container, dc, () -> keeperContainerCheckerService.getHealthSummary(dc,
                                 container.getKeepercontainerIp(), container.getKeepercontainerHostName(),
-                                container.getKeepercontainerPort()))));
+                                container.getKeepercontainerPort())));
             }
         }
         if (ctx.loadFailure == null) {
@@ -356,16 +458,16 @@ public class LogicalBuKeeperOpsService {
             }
         }
 
-        long deadline = System.currentTimeMillis() + KEEPER_WAIT_BASE_MILLI + lists.size() * KEEPER_WAIT_PER_CALL_MILLI;
-        for (Map.Entry<KeepercontainerTbl, Future<List<KeeperInstanceMeta>>> entry : lists.entrySet()) {
+        long deadline = keeperDeadline(summaries.size());
+        for (Map.Entry<KeepercontainerTbl, Future<KeeperContainerHealthSummary>> entry : summaries.entrySet()) {
             KeepercontainerTbl container = entry.getKey();
             String dc = ctx.dcNames.get(container.getKeepercontainerDc());
             KeeperStateResult.ContainerInfo info = containerInfo(container);
             try {
-                classify(info, entry.getValue().get(Math.max(1, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS));
+                apply(info, entry.getValue().get(Math.max(1, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS));
             } catch (TimeoutException e) {
                 entry.getValue().cancel(true);
-                unknown(info, OpErrorCode.KEEPER_TIMEOUT.name() + " list keepers timeout");
+                unknown(info, OpErrorCode.KEEPER_TIMEOUT.name() + " health summary timeout");
             } catch (ExecutionException e) {
                 OpFailure failure = toKeeperFailure(e.getCause(), containerTarget(container), dc);
                 unknown(info, failure.getCode() + " " + (failure.getDetail() == null ? "" : failure.getDetail()));
@@ -373,7 +475,7 @@ public class LogicalBuKeeperOpsService {
                 Thread.currentThread().interrupt();
                 unknown(info, "interrupted");
             }
-            byBu.get(container.getLogicalBuId()).idc(dc == null ? "-" : dc).add(info);
+            containerBu.get(container).idc(dc == null ? "-" : dc).add(info);
         }
         return response;
     }
@@ -403,28 +505,25 @@ public class LogicalBuKeeperOpsService {
                 .setAddress(host + ":" + container.getKeepercontainerPort());
     }
 
-    /** Published health is HEALTHY / DOWN / RECOVERED_PENDING; null or legacy values count as HEALTHY like election. */
+    /**
+     * Copies the keepercontainer's own aggregation. Its state is the worst published keeper health
+     * (DOWN &gt; PENDING &gt; HEALTHY; SICK keepers still serve and count as healthy).
+     */
     @VisibleForTesting
-    static void classify(KeeperStateResult.ContainerInfo info, List<KeeperInstanceMeta> keepers) {
-        int down = 0;
-        int pending = 0;
-        int total = 0;
-        if (keepers != null) {
-            for (KeeperInstanceMeta keeper : keepers) {
-                total++;
-                String health = keeper.getKeeperMeta() == null ? null : keeper.getKeeperMeta().getHealthState();
-                switch (HealthState.parse(health)) {
-                    case DOWN: down++; break;
-                    case RECOVERED_PENDING: pending++; break;
-                    // SICK counts as healthy: the keeper still serves, only RECOVERED_PENDING needs a reset
-                    default:
-                }
-            }
+    static void apply(KeeperStateResult.ContainerInfo info, KeeperContainerHealthSummary summary) {
+        if (summary == null) {
+            unknown(info, OpErrorCode.KEEPER_ERROR.name() + " empty health summary");
+            return;
         }
-        info.setKeeperCount(total).setDownKeeperCount(down).setPendingKeeperCount(pending)
-                .setState(down > 0 ? KeeperStateResult.ContainerState.DOWN
-                        : pending > 0 ? KeeperStateResult.ContainerState.PENDING
-                        : KeeperStateResult.ContainerState.HEALTHY);
+        KeeperStateResult.ContainerState state;
+        try {
+            state = KeeperStateResult.ContainerState.valueOf(summary.getState());
+        } catch (RuntimeException e) {
+            unknown(info, OpErrorCode.KEEPER_ERROR.name() + " unknown container state " + summary.getState());
+            return;
+        }
+        info.setKeeperCount(summary.getKeeperCount()).setDownKeeperCount(summary.getDownKeeperCount())
+                .setPendingKeeperCount(summary.getPendingKeeperCount()).setState(state);
     }
 
     private static void unknown(KeeperStateResult.ContainerInfo info, String reason) {
@@ -513,20 +612,11 @@ public class LogicalBuKeeperOpsService {
 
     // ---------------------------------------------------------------- load
 
-    /** keepercontainers and dc names, loaded once and shared read-only by all BU tasks */
+    /** dc names, loaded once and shared read-only by all BU tasks; keepercontainers are loaded per BU */
     @VisibleForTesting
     SharedContext loadShared() {
         SharedContext ctx = new SharedContext();
         try {
-            // KeeperContainerService.findAll() (DAL "find-all") cross-joins DC_TBL without a join condition, so every
-            // container comes back once per dc, and deleted containers are not filtered: dedupe by id, drop deleted.
-            Map<Long, KeepercontainerTbl> unique = new LinkedHashMap<>();
-            for (KeepercontainerTbl container : LayeredCaller.db(OpStage.LOAD, null, () -> keeperContainerService.findAll())) {
-                if (!container.isDeleted()) {
-                    unique.putIfAbsent(container.getKeepercontainerId(), container);
-                }
-            }
-            ctx.containers.addAll(unique.values());
             List<DcTbl> dcs = LayeredCaller.db(OpStage.LOAD, null, () -> dcService.findAllDcs());
             if (dcs != null) {
                 for (DcTbl dc : dcs) {
@@ -542,13 +632,10 @@ public class LogicalBuKeeperOpsService {
     /** IDCs hosting this BU's TFS keepercontainers: the only IDCs whose keepers change priority. */
     private Set<String> idcsOf(long logicalBuId, SharedContext ctx) {
         Set<String> idcs = new TreeSet<>();
-        for (KeepercontainerTbl container : ctx.containers) {
-            if (container.getLogicalBuId() == logicalBuId
-                    && KeeperDiskTypeUtils.isTfs(container.getKeepercontainerDiskType())) {
-                String dc = ctx.dcNames.get(container.getKeepercontainerDc());
-                if (dc != null) {
-                    idcs.add(dc);
-                }
+        for (KeepercontainerTbl container : tfsContainersOf(logicalBuId, ctx)) {
+            String dc = ctx.dcNames.get(container.getKeepercontainerDc());
+            if (dc != null) {
+                idcs.add(dc);
             }
         }
         return idcs;
@@ -591,6 +678,11 @@ public class LogicalBuKeeperOpsService {
                 return new Prepared(result, true);
             }
             return new Prepared(result, true).markUpdated();
+        } catch (KeeperOpException e) {
+            // keepercontainers of this BU could not be loaded (DB); priority untouched
+            result.addFailure(e.getFailure());
+            result.finish(stage == OpStage.LOAD ? LogicalBuOpResult.State.BLOCKED : LogicalBuOpResult.State.FAILED);
+            return new Prepared(result, true);
         } catch (Throwable th) {
             logger.error("[prepare][{}] unexpected failure at {}", logicalBuId, stage, th);
             result.addFailure(OpFailure.console(stage, OpErrorCode.INTERNAL_ERROR, null, LayeredCaller.rootMessage(th)));
@@ -781,9 +873,10 @@ public class LogicalBuKeeperOpsService {
 
     /** Loaded once per switchBM request and shared read-only by all BU tasks. */
     static class SharedContext {
-        final List<KeepercontainerTbl> containers = new ArrayList<>();
+        /** logical BU id → its TFS keepercontainers, filled by {@link #tfsContainersOf} */
+        final Map<Long, List<KeepercontainerTbl>> containersByBu = new ConcurrentHashMap<>();
         final Map<Long, String> dcNames = new HashMap<>();
-        /** keepercontainers / dc names could not be loaded: every BU of the request is blocked with this. */
+        /** dc names could not be loaded: every BU of the request is blocked with this. */
         volatile OpFailure loadFailure;
     }
 }
