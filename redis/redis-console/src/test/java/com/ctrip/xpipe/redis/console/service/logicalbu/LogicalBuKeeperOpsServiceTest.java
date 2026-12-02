@@ -99,8 +99,8 @@ public class LogicalBuKeeperOpsServiceTest {
         when(logicalBuService.casPriority(anyLong(), any(), any())).thenReturn(true);
         when(metaServerWrapper.get(DC)).thenReturn(metaServer);
         when(metaServerWrapper.get(DC2)).thenReturn(metaServer2);
-        when(metaServer.reloadDcMeta()).thenReturn(reload(DcMetaReloadResult.Status.APPLIED));
-        when(metaServer2.reloadDcMeta()).thenReturn(reload(DcMetaReloadResult.Status.APPLIED));
+        when(metaServer.reloadDcMeta()).thenReturn(reload(true));
+        when(metaServer2.reloadDcMeta()).thenReturn(reload(true));
         // KC 1 hosts replId 11, 12; KC 2 hosts replId 21
         when(keeperContainerChecker.getHealthSummary(DC, "10.0.0.1", null, 8080)).thenReturn(summary(null, null));
         when(keeperContainerChecker.getHealthSummary(DC, "10.0.0.2", null, 8080)).thenReturn(summary((String) null));
@@ -245,8 +245,8 @@ public class LogicalBuKeeperOpsServiceTest {
     @Test
     public void testReloadPeerFailed() {
         when(metaServer.reloadDcMeta()).thenReturn(Arrays.asList(
-                new DcMetaReloadResult(1, "10.0.0.1:8080", DcMetaReloadResult.Status.APPLIED, null),
-                new DcMetaReloadResult(2, "10.0.0.2:8080", DcMetaReloadResult.Status.FAILED, "getDcMeta Overflow")));
+                DcMetaReloadResult.success(1, "10.0.0.1:8080"),
+                DcMetaReloadResult.failed(2, "10.0.0.2:8080", "getDcMeta Overflow")));
 
         LogicalBuOpResult r = run(BU);
 
@@ -256,18 +256,16 @@ public class LogicalBuKeeperOpsServiceTest {
         Assert.assertEquals("10.0.0.2:8080", r.getFailures().get(0).getTarget());
     }
 
+    /** Meta not live on an instance (e.g. cluster modified after the pull): META_ERROR with that instance's reason. */
     @Test
     public void testReloadNotApplied() {
-        when(metaServer.reloadDcMeta()).thenReturn(reload(DcMetaReloadResult.Status.SKIPPED_RECENT_MODIFY));
+        when(metaServer.reloadDcMeta()).thenReturn(Collections.singletonList(
+                DcMetaReloadResult.failed(1, "10.0.0.1:8080", "skipped: cluster modified after the pull started")));
 
-        assertOnlyFailure(run(BU), OpLayer.META_SERVER, OpStage.NOTIFY_META, OpErrorCode.META_RELOAD_NOT_APPLIED);
-    }
+        LogicalBuOpResult r = run(BU);
 
-    @Test
-    public void testReloadNoChangeIsSuccess() {
-        when(metaServer.reloadDcMeta()).thenReturn(reload(DcMetaReloadResult.Status.NO_CHANGE));
-
-        Assert.assertEquals(LogicalBuOpResult.State.SUCCESS, run(BU).getState());
+        assertOnlyFailure(r, OpLayer.META_SERVER, OpStage.NOTIFY_META, OpErrorCode.META_ERROR);
+        Assert.assertTrue(r.getFailures().get(0).getDetail(), r.getFailures().get(0).getDetail().contains("skipped"));
     }
 
     @Test
@@ -731,8 +729,8 @@ public class LogicalBuKeeperOpsServiceTest {
         Assert.assertEquals(stage, r.getFailedStage());
     }
 
-    private static List<DcMetaReloadResult> reload(DcMetaReloadResult.Status status) {
-        return Collections.singletonList(new DcMetaReloadResult(1, "10.0.0.1:8080", status, null));
+    private static List<DcMetaReloadResult> reload(boolean success) {
+        return Collections.singletonList(new DcMetaReloadResult(1, "10.0.0.1:8080", success, null));
     }
 
     private static LogicalBuModel bu(long id, Integer priority) {
