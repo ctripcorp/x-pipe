@@ -1,13 +1,13 @@
 package com.ctrip.xpipe;
 
 import com.ctrip.xpipe.api.sso.SsoConfigTest;
-import com.ctrip.xpipe.foundation.DefaultFoundationServiceTest;
 import com.ctrip.xpipe.cluster.RebuildableLeaderLatchTest;
 import com.ctrip.xpipe.command.*;
 import com.ctrip.xpipe.concurrent.*;
 import com.ctrip.xpipe.endpoint.ClusterShardHostPortTest;
 import com.ctrip.xpipe.endpoint.DefaultEndPointTest;
 import com.ctrip.xpipe.endpoint.TestAbstractLifecycle;
+import com.ctrip.xpipe.foundation.DefaultFoundationServiceTest;
 import com.ctrip.xpipe.gtid.GtidSetTest;
 import com.ctrip.xpipe.lifecycle.*;
 import com.ctrip.xpipe.netty.NettyPoolUtilTest;
@@ -86,6 +86,7 @@ import org.junit.runners.Suite.SuiteClasses;
         DefaultExecutorFactoryTest.class,
         PairTest.class,
         DomainValidateFilterTest.class,
+        IpRangeTest.class,
         CausalCommandTest.class,
         CausalChainTest.class,
         MutexableOneThreadTaskExecutorTest.class,

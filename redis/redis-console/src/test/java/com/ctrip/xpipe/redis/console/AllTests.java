@@ -9,7 +9,6 @@ import com.ctrip.xpipe.redis.console.checker.DefaultCheckerManagerTest;
 import com.ctrip.xpipe.redis.console.cluster.ConsoleCrossDcServerTest;
 import com.ctrip.xpipe.redis.console.config.impl.DefaultConsoleConfigTest;
 import com.ctrip.xpipe.redis.console.config.impl.DefaultConsoleDbConfigTest;
-import com.ctrip.xpipe.redis.console.migration.command.ReactorMigrationCommandBuilderImplAddSentinelTest;
 import com.ctrip.xpipe.redis.console.console.impl.ConsoleServiceManagerTest;
 import com.ctrip.xpipe.redis.console.controller.api.BeaconRouteControllerTest;
 import com.ctrip.xpipe.redis.console.controller.api.ChangeConfigTest;
@@ -22,6 +21,7 @@ import com.ctrip.xpipe.redis.console.controller.api.data.meta.RedisInstanceInfoT
 import com.ctrip.xpipe.redis.console.controller.api.migrate.MigrationApiIntegrationTest;
 import com.ctrip.xpipe.redis.console.controller.api.migrate.MigrationApiTest;
 import com.ctrip.xpipe.redis.console.controller.config.ClusterCheckInterceptorTest;
+import com.ctrip.xpipe.redis.console.controller.config.OfficeNetworkAccessInterceptorTest;
 import com.ctrip.xpipe.redis.console.controller.consoleportal.RedisControllerTest;
 import com.ctrip.xpipe.redis.console.controller.consoleportal.RouteInfoControllerTest;
 import com.ctrip.xpipe.redis.console.controller.consoleportal.migration.ExclusiveThreadsForMigrationTest;
@@ -57,6 +57,7 @@ import com.ctrip.xpipe.redis.console.migration.SingleShardMigrationTest;
 import com.ctrip.xpipe.redis.console.migration.auto.DefaultBeaconManagerSentinelExcludeTest;
 import com.ctrip.xpipe.redis.console.migration.auto.DefaultBeaconManagerTest;
 import com.ctrip.xpipe.redis.console.migration.auto.DefaultMonitorClusterManagerTest;
+import com.ctrip.xpipe.redis.console.migration.command.ReactorMigrationCommandBuilderImplAddSentinelTest;
 import com.ctrip.xpipe.redis.console.migration.manager.DefaultMigrationEventManagerTest;
 import com.ctrip.xpipe.redis.console.migration.model.DefaultMigrationClusterTest;
 import com.ctrip.xpipe.redis.console.migration.model.DefaultMigrationShardTest;
@@ -237,6 +238,7 @@ import org.junit.runners.Suite.SuiteClasses;
         NettyKeyedPoolClientFactoryTest.class,
         UnhealthyClusterCheckerTest.class,
         ClusterCheckInterceptorTest.class,
+        OfficeNetworkAccessInterceptorTest.class,
         DefaultReactorMetaServerConsoleServiceEmptyBodyTest.class,
 
         MigrationEventConcurrentCreateTest.class,
