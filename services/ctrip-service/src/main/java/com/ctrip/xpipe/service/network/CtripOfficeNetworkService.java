@@ -1,5 +1,6 @@
 package com.ctrip.xpipe.service.network;
 
+import com.ctrip.xpipe.api.foundation.FoundationService;
 import com.ctrip.xpipe.api.network.OfficeNetworkInfo;
 import com.ctrip.xpipe.api.network.OfficeNetworkService;
 import com.ctrip.xpipe.codec.JsonCodec;
@@ -16,11 +17,14 @@ import java.util.*;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
  * Periodically pulls office (wifi / pc) network segments from IPAM, merges them
  * with cidrs configured in qconfig, and answers whether an ip falls into one of them.
+ * Collecting only happens in regions listed by {@link CtripOfficeNetworkConfig#KEY_OFFICE_NETWORK_REGIONS}
+ * (default SHA), since overseas consoles cannot reach IPAM.
  * A failed refresh keeps the last successfully loaded segments.
  *
  * @author lilj
@@ -35,6 +39,8 @@ public class CtripOfficeNetworkService implements OfficeNetworkService {
 
     private final RestOperations restTemplate;
 
+    private final Supplier<String> regionSupplier;
+
     private volatile List<IpRange> fetchedRanges = Collections.emptyList();
 
     private volatile long lastRefreshTime;
@@ -45,16 +51,24 @@ public class CtripOfficeNetworkService implements OfficeNetworkService {
     private volatile ParsedCidrs configRanges = new ParsedCidrs("", Collections.emptyList());
 
     public CtripOfficeNetworkService() {
-        this(new CtripOfficeNetworkConfig(), RestTemplateFactory.createCommonsHttpRestTemplate(2, 4, 3000, 5000));
+        this(new CtripOfficeNetworkConfig(), RestTemplateFactory.createCommonsHttpRestTemplate(2, 4, 3000, 5000),
+                () -> FoundationService.DEFAULT.getRegion());
         ScheduledExecutorService scheduled = Executors.newScheduledThreadPool(1,
                 XpipeThreadFactory.create("OfficeNetworkRefresh", true));
         scheduled.scheduleWithFixedDelay(this::refresh, 0, config.getOfficeNetworkRefreshIntervalMilli(), TimeUnit.MILLISECONDS);
     }
 
     @VisibleForTesting
-    CtripOfficeNetworkService(CtripOfficeNetworkConfig config, RestOperations restTemplate) {
+    CtripOfficeNetworkService(CtripOfficeNetworkConfig config, RestOperations restTemplate, Supplier<String> regionSupplier) {
         this.config = config;
         this.restTemplate = restTemplate;
+        this.regionSupplier = regionSupplier;
+    }
+
+    @VisibleForTesting
+    boolean isCollectRegion() {
+        String region = regionSupplier.get();
+        return region != null && config.getOfficeNetworkRegions().contains(region.toUpperCase());
     }
 
     @Override
@@ -107,6 +121,10 @@ public class CtripOfficeNetworkService implements OfficeNetworkService {
     void refresh() {
         if (!config.isOfficeNetworkCollectEnable()) {
             logger.debug("[refresh][skip, collect disabled]");
+            return;
+        }
+        if (!isCollectRegion()) {
+            logger.debug("[refresh][skip, region {} not in {}]", regionSupplier.get(), config.getOfficeNetworkRegions());
             return;
         }
         List<String> urls = config.getOfficeNetworkUrls();

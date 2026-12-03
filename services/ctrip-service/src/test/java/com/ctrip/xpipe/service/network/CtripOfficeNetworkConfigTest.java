@@ -5,10 +5,7 @@ import com.ctrip.xpipe.service.AbstractServiceTest;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.*;
 
 /**
  * @author lilj
@@ -30,6 +27,7 @@ public class CtripOfficeNetworkConfigTest extends AbstractServiceTest {
         Assert.assertTrue(config.isOfficeNetworkCollectEnable());
         Assert.assertEquals("", config.getOfficeNetworkExtraCidrs());
         Assert.assertEquals(30 * 60 * 1000L, config.getOfficeNetworkRefreshIntervalMilli());
+        Assert.assertEquals(Collections.singleton("SHA"), config.getOfficeNetworkRegions());
     }
 
     @Test
@@ -39,12 +37,14 @@ public class CtripOfficeNetworkConfigTest extends AbstractServiceTest {
         props.put(CtripOfficeNetworkConfig.KEY_OFFICE_NETWORK_COLLECT_ENABLE, "false");
         props.put(CtripOfficeNetworkConfig.KEY_OFFICE_NETWORK_EXTRA_CIDRS, "10.1.0.0/16,10.2.0.0/16");
         props.put(CtripOfficeNetworkConfig.KEY_OFFICE_NETWORK_REFRESH_INTERVAL_MILLI, "1000");
+        props.put(CtripOfficeNetworkConfig.KEY_OFFICE_NETWORK_REGIONS, "sha, Sin");
         CtripOfficeNetworkConfig config = new CtripOfficeNetworkConfig(new MapConfig(props));
 
         Assert.assertEquals(Arrays.asList("http://a", "http://b", "http://c"), config.getOfficeNetworkUrls());
         Assert.assertFalse(config.isOfficeNetworkCollectEnable());
         Assert.assertEquals("10.1.0.0/16,10.2.0.0/16", config.getOfficeNetworkExtraCidrs());
         Assert.assertEquals(1000L, config.getOfficeNetworkRefreshIntervalMilli());
+        Assert.assertEquals(new HashSet<>(Arrays.asList("SHA", "SIN")), config.getOfficeNetworkRegions());
     }
 
     private static class MapConfig extends AbstractConfig {

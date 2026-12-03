@@ -41,6 +41,7 @@ public class OfficeNetworkAccessInterceptorTest extends AbstractConsoleTest {
     public void setupOfficeNetworkAccessInterceptorTest() {
         interceptor = new OfficeNetworkAccessInterceptor(config, officeNetworkService, eventMonitor);
         Mockito.when(config.isApiOfficeNetworkBlockEnable()).thenReturn(true);
+        Mockito.when(config.isOfficeNetworkRegion()).thenReturn(true);
         Mockito.when(officeNetworkService.isOfficeNetwork(OFFICE_IP)).thenReturn(true);
         Mockito.when(officeNetworkService.isOfficeNetwork(IDC_IP)).thenReturn(false);
     }
@@ -81,6 +82,13 @@ public class OfficeNetworkAccessInterceptorTest extends AbstractConsoleTest {
     @Test
     public void testSwitchOff() throws Exception {
         Mockito.when(config.isApiOfficeNetworkBlockEnable()).thenReturn(false);
+        Assert.assertTrue(interceptor.preHandle(request(OFFICE_IP, null), new MockHttpServletResponse(), null));
+        Mockito.verify(officeNetworkService, Mockito.never()).isOfficeNetwork(Mockito.anyString());
+    }
+
+    @Test
+    public void testNotOfficeNetworkRegionAllowsAll() throws Exception {
+        Mockito.when(config.isOfficeNetworkRegion()).thenReturn(false);
         Assert.assertTrue(interceptor.preHandle(request(OFFICE_IP, null), new MockHttpServletResponse(), null));
         Mockito.verify(officeNetworkService, Mockito.never()).isOfficeNetwork(Mockito.anyString());
     }

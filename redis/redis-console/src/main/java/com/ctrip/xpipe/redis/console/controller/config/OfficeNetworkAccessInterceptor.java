@@ -47,7 +47,7 @@ public class OfficeNetworkAccessInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
-        if (!config.isApiOfficeNetworkBlockEnable()) return true;
+        if (!config.isApiOfficeNetworkBlockEnable() || !config.isOfficeNetworkRegion()) return true;
 
         String sourceIp = getSourceIp(request);
         if (officeNetworkService.isOfficeNetwork(sourceIp)) {

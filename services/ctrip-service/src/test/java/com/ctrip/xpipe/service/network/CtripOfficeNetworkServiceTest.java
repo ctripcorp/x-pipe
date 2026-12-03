@@ -16,6 +16,8 @@ import org.springframework.web.client.RestOperations;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * @author lilj
@@ -35,6 +37,8 @@ public class CtripOfficeNetworkServiceTest extends AbstractServiceTest {
     @Mock
     private RestOperations restTemplate;
 
+    private final AtomicReference<String> region = new AtomicReference<>("sha");
+
     private CtripOfficeNetworkService service;
 
     @Before
@@ -42,7 +46,32 @@ public class CtripOfficeNetworkServiceTest extends AbstractServiceTest {
         Mockito.when(config.getOfficeNetworkUrls()).thenReturn(Arrays.asList(WIFI_URL, PC_URL));
         Mockito.when(config.getOfficeNetworkExtraCidrs()).thenReturn("");
         Mockito.when(config.isOfficeNetworkCollectEnable()).thenReturn(true);
-        service = new CtripOfficeNetworkService(config, restTemplate);
+        Mockito.when(config.getOfficeNetworkRegions()).thenReturn(new HashSet<>(Collections.singletonList("SHA")));
+        service = new CtripOfficeNetworkService(config, restTemplate, region::get);
+    }
+
+    @Test
+    public void testOnlyConfiguredRegionsCollect() {
+        mockPage(WIFI_URL, null, "{\"ip\":\"10.0.196.0\",\"ip_mask\":22}");
+        mockPage(PC_URL, null);
+
+        // overseas console: no fetch at all
+        region.set("SIN");
+        Assert.assertFalse(service.isCollectRegion());
+        service.refresh();
+        Mockito.verify(restTemplate, Mockito.never()).getForObject(Mockito.any(URI.class), Mockito.eq(String.class));
+        Assert.assertTrue(service.getFetchedRanges().isEmpty());
+
+        // unknown region never collects
+        region.set(null);
+        Assert.assertFalse(service.isCollectRegion());
+
+        // region added via config (case insensitive), realtime
+        Mockito.when(config.getOfficeNetworkRegions()).thenReturn(new HashSet<>(Arrays.asList("SHA", "SIN")));
+        region.set("sin");
+        Assert.assertTrue(service.isCollectRegion());
+        service.refresh();
+        Assert.assertEquals(1, service.getFetchedRanges().size());
     }
 
     @Test
