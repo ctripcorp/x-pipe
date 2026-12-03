@@ -3,6 +3,7 @@ package com.ctrip.xpipe.redis.keeper.handler.keeper;
 import com.ctrip.xpipe.gtid.GtidSet;
 import com.ctrip.xpipe.redis.core.meta.KeeperState;
 import com.ctrip.xpipe.redis.core.protocal.error.NoMasterlinkRedisError;
+import com.ctrip.xpipe.redis.core.protocal.error.RedisError;
 import com.ctrip.xpipe.redis.core.protocal.protocal.RedisErrorParser;
 import com.ctrip.xpipe.redis.core.protocal.protocal.SimpleStringParser;
 import com.ctrip.xpipe.redis.core.store.BacklogOffsetReplicationProgress;
@@ -33,6 +34,8 @@ public abstract class GapAllowSyncHandler extends AbstractCommandHandler {
 
     public static final String PREPARE_PARTIAL_ONLY_ERROR = "prepare keeper only serves partial sync";
 
+    public static final String INCREASE_LOST_ERROR = "increase lost fail";
+
     @Override
     protected void doHandle(final String[] args, final RedisClient<?> redisClient) throws Exception {
         final RedisKeeperServer redisKeeperServer = (RedisKeeperServer) redisClient.getRedisServer();
@@ -49,6 +52,7 @@ public abstract class GapAllowSyncHandler extends AbstractCommandHandler {
             }
         }catch (Throwable tx){
             logger.error("[doHandle] command {} for client {}", Arrays.asList(args), redisClient, tx);
+            redisClient.sendMessage(new RedisErrorParser(new NoMasterlinkRedisError("UNKNOWN")).format());
             closeRedisClient(redisClient);
             return;
         }
@@ -349,7 +353,7 @@ public abstract class GapAllowSyncHandler extends AbstractCommandHandler {
         if (action.isFull()) {
             if (isPrepare(keeperServer)) {
                 logger.info("[runAction][full][prepare refuse][{}] {}", slave, action.fullCause);
-                slave.sendMessage(new RedisErrorParser(PREPARE_PARTIAL_ONLY_ERROR).format());
+                slave.sendMessage(new RedisErrorParser(new NoMasterlinkRedisError(PREPARE_PARTIAL_ONLY_ERROR)).format());
                 slave.close();
                 return;
             }
@@ -365,6 +369,7 @@ public abstract class GapAllowSyncHandler extends AbstractCommandHandler {
                 } catch (LostGtidsetBacklogConflictException | IOException e) {
                     logger.error("[runAction][increaseLost]", e);
                     try {
+                        slave.sendMessage(new RedisErrorParser(new RedisError(INCREASE_LOST_ERROR)).format());
                         slave.close();
                     } catch (Throwable th) {
                         logger.info("[runAction][close fail]");

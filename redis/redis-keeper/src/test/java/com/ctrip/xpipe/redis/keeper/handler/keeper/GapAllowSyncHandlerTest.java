@@ -1,9 +1,11 @@
 package com.ctrip.xpipe.redis.keeper.handler.keeper;
 
 import com.ctrip.xpipe.AbstractTest;
+import com.ctrip.xpipe.exception.XpipeRuntimeException;
 import com.ctrip.xpipe.gtid.GtidSet;
 import com.ctrip.xpipe.redis.core.meta.KeeperState;
 import com.ctrip.xpipe.redis.core.protocal.Psync;
+import com.ctrip.xpipe.redis.core.protocal.error.NoMasterlinkRedisError;
 import com.ctrip.xpipe.redis.core.store.BacklogOffsetReplicationProgress;
 import com.ctrip.xpipe.redis.core.store.ReplStage;
 import com.ctrip.xpipe.redis.core.store.ReplicationStore;
@@ -15,6 +17,7 @@ import com.ctrip.xpipe.redis.keeper.RedisKeeperServerState;
 import com.ctrip.xpipe.redis.keeper.RedisSlave;
 import com.ctrip.xpipe.redis.keeper.impl.GapAllowRedisSlave;
 import com.ctrip.xpipe.redis.keeper.config.KeeperConfig;
+import com.ctrip.xpipe.redis.keeper.exception.replication.LostGtidsetBacklogConflictException;
 import com.ctrip.xpipe.redis.keeper.monitor.KeeperMonitor;
 import com.ctrip.xpipe.redis.keeper.monitor.KeeperStats;
 import com.ctrip.xpipe.redis.keeper.monitor.impl.DefaultKeeperStats;
@@ -26,9 +29,12 @@ import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
+
+import java.io.IOException;
 
 import static org.mockito.ArgumentMatchers.*;
 
@@ -539,9 +545,83 @@ public class GapAllowSyncHandlerTest extends AbstractTest {
             Mockito.verify(keeperServer, Mockito.never()).fullSyncToSlave(any(), anyBoolean());
             ArgumentCaptor<ByteBuf> captor = ArgumentCaptor.forClass(ByteBuf.class);
             Mockito.verify(slave).sendMessage(captor.capture());
-            Assert.assertTrue(toAscii(captor.getValue()).contains(GapAllowSyncHandler.PREPARE_PARTIAL_ONLY_ERROR));
+            String resp = toAscii(captor.getValue());
+            Assert.assertTrue(resp, resp.startsWith("-NOMASTERLINK "));
+            Assert.assertTrue(resp, resp.contains(GapAllowSyncHandler.PREPARE_PARTIAL_ONLY_ERROR));
             Mockito.verify(slave).close();
+            Mockito.verify(slave, Mockito.never()).markPsyncProcessed();
         }
+    }
+
+    @Test
+    public void testEntryStateErrorRepliesNoMasterlinkThenClose() throws Exception {
+        String[] args = new String[]{"some-repl", "1"};
+        Mockito.when(keeperServer.getRedisKeeperServerState()).thenReturn(keeperServerState);
+        Mockito.when(keeperServerState.psync(redisClient, args))
+                .thenThrow(new NoMasterlinkRedisError("keeper state :" + KeeperState.PRE_ACTIVE));
+
+        handler.doHandle(args, redisClient);
+
+        assertEntryNoMasterlinkThenClose();
+        Mockito.verify(keeperServer, Mockito.never()).getOrCreateReplicationStore();
+    }
+
+    @Test
+    public void testEntryStoreErrorRepliesNoMasterlinkThenClose() throws Exception {
+        String[] args = new String[]{"some-repl", "1"};
+        Mockito.when(keeperServer.getRedisKeeperServerState()).thenReturn(keeperServerState);
+        Mockito.when(keeperServerState.psync(redisClient, args)).thenReturn(true);
+        Mockito.when(keeperServer.getOrCreateReplicationStore())
+                .thenThrow(new XpipeRuntimeException("replication store manager stopped"));
+
+        handler.doHandle(args, redisClient);
+
+        assertEntryNoMasterlinkThenClose();
+    }
+
+    @Test
+    public void testIncreaseLostConflictRepliesThenClose() throws Exception {
+        Mockito.when(keeperServer.increaseLost(any(), any()))
+                .thenThrow(new LostGtidsetBacklogConflictException("increase lost conflict with backlog"));
+
+        assertIncreaseLostFailRepliesThenClose();
+    }
+
+    @Test
+    public void testIncreaseLostIOExceptionRepliesThenClose() throws Exception {
+        Mockito.when(keeperServer.increaseLost(any(), any())).thenThrow(new IOException("meta write fail"));
+
+        assertIncreaseLostFailRepliesThenClose();
+    }
+
+    private void assertEntryNoMasterlinkThenClose() throws IOException {
+        ArgumentCaptor<ByteBuf> captor = ArgumentCaptor.forClass(ByteBuf.class);
+        InOrder inOrder = Mockito.inOrder(redisClient);
+        inOrder.verify(redisClient).sendMessage(captor.capture());
+        inOrder.verify(redisClient).close();
+        String resp = toAscii(captor.getValue());
+        Assert.assertTrue(resp, resp.startsWith("-NOMASTERLINK "));
+        Mockito.verify(redisClient, Mockito.never()).becomeGapAllowRedisSlave();
+    }
+
+    private void assertIncreaseLostFailRepliesThenClose() throws Exception {
+        ReplStage replStage = new ReplStage("replid-test", 1, 1, "masterUuid-test", new GtidSet("C:1-5"), new GtidSet(""));
+        GapAllowSyncHandler.SyncAction action = GapAllowSyncHandler.SyncAction.XContinue(replStage, new GtidSet("A:1-10"), 100, new GtidSet("B:1-5"))
+                .setBacklogEndExcluded(200);
+
+        handler.runAction(action, keeperServer, slave);
+
+        ArgumentCaptor<ByteBuf> captor = ArgumentCaptor.forClass(ByteBuf.class);
+        InOrder inOrder = Mockito.inOrder(slave);
+        inOrder.verify(slave).sendMessage(captor.capture());
+        inOrder.verify(slave).close();
+        String resp = toAscii(captor.getValue());
+        Assert.assertTrue(resp, resp.startsWith("-"));
+        Assert.assertTrue(resp, resp.contains(GapAllowSyncHandler.INCREASE_LOST_ERROR));
+        // error reply is not a processed psync: close waits for the peer / timeout
+        Mockito.verify(slave, Mockito.never()).markPsyncProcessed();
+        Mockito.verify(slave, Mockito.never()).beginWriteCommands(any());
+        Mockito.verify(slave, Mockito.never()).partialSync();
     }
 
     private static GapAllowSyncHandler.SyncRequest cmdTailRequest() {
