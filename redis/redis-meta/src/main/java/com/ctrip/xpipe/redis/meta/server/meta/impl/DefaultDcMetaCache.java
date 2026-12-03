@@ -148,7 +148,7 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 			if (consoleService != null) {
 				Pulled pulled = pull();
 				// not applied (recent cluster modify, too many changes) is logged inside; the next round retries
-				applyAndReport(pulled.getDcMeta(), pulled.getLoadTime());
+				apply(pulled.getDcMeta(), pulled.getLoadTime());
 			}
 		} catch (Throwable th) {
 			logger.error("[run]" + th.getMessage());
@@ -167,26 +167,20 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 	}
 
 	@Override
-	public void apply(DcMeta future, long metaLoadTime) {
-		String notApplied = applyAndReport(future, metaLoadTime);
-		if (notApplied != null) {
-			throw new IllegalStateException(notApplied);
-		}
-	}
-
-	/** @return null when {@code future} is live afterwards, otherwise why it was not applied */
-	private String applyAndReport(DcMeta future, long metaLoadTime) {
+	public String apply(DcMeta future, long metaLoadTime) {
+		String notApplied = null;
 		synchronized (refreshLock) {
 			if (metaLoadTime < lastAppliedLoadTime) {
 				logger.info("[apply][ignore older meta]loadTime={}, lastApplied={}", metaLoadTime, lastAppliedLoadTime);
-				return null;
+				return notApplied;
 			}
 			DcMeta current = dcMetaManager.get().getDcMeta();
-			String notApplied = changeDcMeta(current, future, metaLoadTime);
-			checkRouteChange(current, future);
-			if (notApplied == null) {
-				lastAppliedLoadTime = metaLoadTime;
+			notApplied = changeDcMeta(current, future, metaLoadTime);
+			if (notApplied != null) {
+				return  notApplied;
 			}
+			checkRouteChange(current, future);
+			lastAppliedLoadTime = metaLoadTime;
 			return notApplied;
 		}
 	}
