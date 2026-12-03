@@ -5,8 +5,10 @@ import com.ctrip.xpipe.redis.core.entity.GcOrphanStoreResult;
 import com.ctrip.xpipe.redis.core.entity.KeeperDiskInfo;
 import com.ctrip.xpipe.redis.core.entity.KeeperInstanceMeta;
 import com.ctrip.xpipe.redis.core.entity.KeeperTransMeta;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import com.ctrip.xpipe.redis.core.store.ReplId;
 import com.ctrip.xpipe.redis.keeper.RedisKeeperServer;
+import com.ctrip.xpipe.redis.keeper.exception.RedisKeeperRuntimeException;
 import com.ctrip.xpipe.redis.keeper.container.resp.RestResp;
 import com.ctrip.xpipe.redis.keeper.container.resp.UnclosedHandlesResp;
 import com.ctrip.xpipe.redis.keeper.ratelimit.CompositeLeakyBucket;
@@ -22,6 +24,7 @@ import org.springframework.web.context.request.async.DeferredResult;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -112,11 +115,51 @@ public class KeeperContainerController extends AbstractController {
         return keeperContainerService.infoDisk();
     }
 
+    /** Health of all keepers of this container, aggregated here: a few counters, not one entry per keeper. */
+    @GetMapping(value = "/health/summary")
+    public KeeperContainerHealthSummary healthSummary() {
+        KeeperContainerHealthSummary summary = keeperContainerService.healthSummary();
+        logger.debug("[healthSummary]{}", summary);
+        return summary;
+    }
+
     /** keeper-tfs-m6 §8: handles whose close failed and are retried in the background. */
     @GetMapping(value = "/unclosed-handles")
     public UnclosedHandlesResp unclosedHandles() {
         logger.info("[unclosedHandles]");
         return UnclosedHandlesResp.from(containerResourceManager.getDeferredHandleCloser(), System.currentTimeMillis());
+    }
+
+    @PostMapping("/health/recover")
+    public String recoverHealthState(@RequestBody KeeperTransMeta keeperTransMeta) {
+        if (keeperTransMeta == null || keeperTransMeta.getReplId() == null) {
+            return "replId is required";
+        }
+        logger.info("[recoverHealthState]{}", keeperTransMeta);
+        try {
+            keeperContainerService.recoverHealthState(ReplId.from(keeperTransMeta.getReplId()));
+            return "OK";
+        } catch (RedisKeeperRuntimeException e) {
+            String reason = e.getErrorMessage() == null
+                    ? e.getMessage() : e.getErrorMessage().getErrorMessage();
+            logger.warn("[recoverHealthState][fail]{}", keeperTransMeta, e);
+            return StringUtil.isEmpty(reason) ? e.getClass().getSimpleName() : reason;
+        } catch (Exception e) {
+            String reason = e.getMessage();
+            logger.warn("[recoverHealthState][fail]{}", keeperTransMeta, e);
+            return StringUtil.isEmpty(reason) ? e.getClass().getSimpleName() : reason;
+        }
+    }
+
+    /**
+     * Recover every keeper of this container (RECOVERED_PENDING → HEALTHY; HEALTHY is a no-op, other states are
+     * rejected per keeper).
+     * @return replId → "OK" or the reason that keeper was not recovered
+     */
+    @PostMapping("/health/recover/all")
+    public Map<Long, String> recoverAllHealthState() {
+        logger.info("[recoverAllHealthState]");
+        return keeperContainerService.recoverAllHealthState();
     }
 
     @PostMapping("/election/reset" )

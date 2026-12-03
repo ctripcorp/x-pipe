@@ -199,6 +199,24 @@ public class DefaultKeeperContainerConfig implements KeeperContainerConfig {
                 String.valueOf(DEFAULT_IO_HEALTH_RECOVERED_PENDING_AUTO_RECOVER)));
     }
 
+    @Override
+    public int ioHealthPublishRatePerSecond() {
+        return Integer.parseInt(config.get(KEY_IO_HEALTH_PUBLISH_RATE_PER_SECOND,
+                String.valueOf(DEFAULT_IO_HEALTH_PUBLISH_RATE_PER_SECOND)));
+    }
+
+    @Override
+    public int ioHealthPublishActiveDownMaxSeconds() {
+        return Integer.parseInt(config.get(KEY_IO_HEALTH_PUBLISH_ACTIVE_DOWN_MAX_SECONDS,
+                String.valueOf(DEFAULT_IO_HEALTH_PUBLISH_ACTIVE_DOWN_MAX_SECONDS)));
+    }
+
+    @Override
+    public boolean ioHealthCheckStartJitter() {
+        return Boolean.parseBoolean(config.get(KEY_IO_HEALTH_CHECK_START_JITTER,
+                String.valueOf(DEFAULT_IO_HEALTH_CHECK_START_JITTER)));
+    }
+
     private String getDefaultRdsDir() {
         return System.getProperty("user.dir");
     }

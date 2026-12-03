@@ -8,6 +8,7 @@ import com.ctrip.xpipe.redis.core.entity.KeeperInstanceMeta;
 import com.ctrip.xpipe.redis.core.entity.KeeperTransMeta;
 import com.ctrip.xpipe.redis.core.keeper.container.HostNameVerification;
 import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerAddressInfo;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import com.ctrip.xpipe.redis.core.service.AbstractService;
 import com.ctrip.xpipe.utils.StringUtil;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * Console 直连 KeeperContainer 的服务实现
@@ -113,6 +115,42 @@ public class DefaultKeeperContainerService extends AbstractService implements Ke
         HttpEntity<KeeperTransMeta> requestEntity = new HttpEntity<>(keeperInstanceMeta, headers);
         restTemplate.exchange(String.format("http://%s:%d/keepers/election/reset", address.getHost(), address.getPort()),
                 HttpMethod.POST, requestEntity, Void.class);
+    }
+
+    @Override
+    public List<KeeperInstanceMeta> getAllKeepers(String dcName, String ip, String hostname, int port) {
+        HostPort address = resolveAddress(dcName, ip, hostname, port);
+        HttpEntity<Void> requestEntity = new HttpEntity<>(buildHeadersWithHostname(hostname));
+        return restTemplate.exchange(String.format("http://%s:%d/keepers", address.getHost(), address.getPort()),
+                HttpMethod.GET, requestEntity,
+                new ParameterizedTypeReference<List<KeeperInstanceMeta>>() {}).getBody();
+    }
+
+    @Override
+    public String recoverHealthState(String dcName, String ip, String hostname, int port, Long replId) {
+        HostPort address = resolveAddress(dcName, ip, hostname, port);
+        KeeperTransMeta keeperTransMeta = new KeeperTransMeta();
+        keeperTransMeta.setReplId(replId);
+        HttpEntity<KeeperTransMeta> requestEntity = new HttpEntity<>(keeperTransMeta, buildHeadersWithHostname(hostname));
+        return restTemplate.exchange(String.format("http://%s:%d/keepers/health/recover", address.getHost(), address.getPort()),
+                HttpMethod.POST, requestEntity, String.class).getBody();
+    }
+
+    @Override
+    public Map<Long, String> recoverAllHealthState(String dcName, String ip, String hostname, int port) {
+        HostPort address = resolveAddress(dcName, ip, hostname, port);
+        HttpEntity<Void> requestEntity = new HttpEntity<>(buildHeadersWithHostname(hostname));
+        return restTemplate.exchange(String.format("http://%s:%d/keepers/health/recover/all", address.getHost(), address.getPort()),
+                HttpMethod.POST, requestEntity, new ParameterizedTypeReference<Map<Long, String>>() {}).getBody();
+    }
+
+    @Override
+    public KeeperContainerHealthSummary getHealthSummary(String dcName, String ip, String hostname, int port) {
+        HostPort address = resolveAddress(dcName, ip, hostname, port);
+        HttpEntity<Void> requestEntity = new HttpEntity<>(buildHeadersWithHostname(hostname));
+        return restTemplate.exchange(String.format("http://%s:%d%s", address.getHost(), address.getPort(),
+                        KeeperContainerHealthSummary.PATH),
+                HttpMethod.GET, requestEntity, KeeperContainerHealthSummary.class).getBody();
     }
 
     @Override

@@ -4,8 +4,10 @@ import com.ctrip.xpipe.metric.MetricData;
 import com.ctrip.xpipe.metric.MetricProxy;
 import com.ctrip.xpipe.redis.core.entity.KeeperMeta;
 import com.ctrip.xpipe.redis.core.meta.HealthState;
+import com.ctrip.xpipe.redis.core.meta.KeeperState;
 import com.ctrip.xpipe.redis.core.store.ReplId;
 import com.ctrip.xpipe.redis.keeper.RedisKeeperServer;
+import com.ctrip.xpipe.redis.keeper.RedisKeeperServerState;
 import com.ctrip.xpipe.redis.keeper.config.KeeperContainerConfig;
 import com.ctrip.xpipe.redis.keeper.config.TestKeeperContainerConfig;
 import com.ctrip.xpipe.redis.keeper.storage.EIOException;
@@ -273,7 +275,7 @@ public class TfsHealthCheckerTest {
         Assert.assertEquals(2, notified.size());
 
         // container confirms the reset landed in zk; the stable DOWN must stop re-notifying
-        checker.onElectionReset("repl_1");
+        checker.onElectionReset("repl_1", checker.state("repl_1"));
         driveTenantAnomaly();
         checker.check(System.nanoTime());
         Assert.assertEquals(2, notified.size());
@@ -287,6 +289,358 @@ public class TfsHealthCheckerTest {
         for (int i = 0; i < 10; i++) {
             record("repl_1", "/data/repl", true);
         }
+    }
+
+    @Test
+    public void testApiRecoversPendingKeeperAndRetriesUntilPublished() {
+        KeeperMeta meta = new KeeperMeta().setHealthState(HealthState.RECOVERED_PENDING.name());
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(meta);
+
+        Assert.assertTrue(checker.recoverToHealthy(keeper1));
+        Assert.assertEquals(HealthState.HEALTHY, checker.state("repl_1"));
+        // the meta follows the publication, so /keepers keeps showing what zk holds
+        Assert.assertEquals(HealthState.RECOVERED_PENDING.name(), meta.getHealthState());
+        Assert.assertTrue(notified.isEmpty());
+
+        baseline(600);
+        checker.check(System.nanoTime());
+        Assert.assertEquals(1, notified.size());
+        Assert.assertEquals("repl_1", notified.get(0));
+        Assert.assertEquals(HealthState.HEALTHY.name(), meta.getHealthState());
+
+        checker.onElectionReset("repl_1", checker.state("repl_1"));
+        checker.check(System.nanoTime());
+        Assert.assertEquals(1, notified.size());
+    }
+
+    @Test
+    public void testMarkPublishingWritesTheDecidedStateForAnImmediatePublication() {
+        KeeperMeta meta = new KeeperMeta().setHealthState(HealthState.RECOVERED_PENDING.name());
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(meta);
+
+        Assert.assertTrue(checker.recoverToHealthy(keeper1));
+        Assert.assertTrue(checker.publishUnlimited());
+        checker.markPublishing(keeper1);
+
+        Assert.assertEquals(HealthState.HEALTHY.name(), meta.getHealthState());
+    }
+
+    // ---------------------------------------------------------------- publish budget
+
+    @Test
+    public void testBulkRecoveryIsPublishedInBatchesWithinTheBudget() {
+        // 1/s with a 5s check interval: at most 5 publications per check
+        config.setIoHealthPublishRatePerSecond(1);
+        Assert.assertFalse(checker.publishUnlimited());
+        List<KeeperMeta> metas = pendingKeepers(12);
+        ackPublications();
+        metas.forEach(m -> Assert.assertEquals(HealthState.RECOVERED_PENDING.name(), m.getHealthState()));
+        for (RedisKeeperServer keeper : keepers) {
+            Assert.assertTrue(checker.recoverToHealthy(keeper));
+        }
+        useFakeClock();
+        baseline(600);
+
+        checker.check(now);
+        Assert.assertEquals(5, notified.size());
+        // deferred keepers keep the published state on their meta
+        Assert.assertEquals(5, countHealthy(metas));
+
+        now += TimeUnit.SECONDS.toNanos(5);
+        checker.check(now);
+        Assert.assertEquals(10, notified.size());
+
+        now += TimeUnit.SECONDS.toNanos(5);
+        checker.check(now);
+        Assert.assertEquals(12, notified.size());
+        Assert.assertEquals(12, countHealthy(metas));
+
+        // everything acknowledged: nothing left to publish
+        now += TimeUnit.SECONDS.toNanos(5);
+        checker.check(now);
+        Assert.assertEquals(12, notified.size());
+    }
+
+    @Test
+    public void testActiveKeeperGoingDownBypassesTheBudget() {
+        // 1/s with a 1s interval: one publication per check for everything but an active DOWN
+        config.setIoHealthPublishRatePerSecond(1);
+        config.setIoHealthCheckIntervalMill(1000);
+        RedisKeeperServer keeper3 = keeper(3L);
+        keepers.add(keeper3);
+        RedisKeeperServerState activeState = mock(RedisKeeperServerState.class);
+        when(activeState.keeperState()).thenReturn(KeeperState.ACTIVE);
+        when(keeper3.getRedisKeeperServerState()).thenReturn(activeState);
+        ackPublications();
+        useFakeClock();
+
+        // container-wide failure ratio: every keeper SICK, then DOWN
+        containerFailure();
+        checker.check(now);
+        Assert.assertTrue(notified.isEmpty());
+        now += TimeUnit.SECONDS.toNanos(1);
+        containerFailure();
+        checker.check(now);
+
+        // the active one first and outside the budget, then a single backup within it
+        Assert.assertEquals(2, notified.size());
+        Assert.assertEquals("repl_3", notified.get(0));
+
+        now += TimeUnit.SECONDS.toNanos(1);
+        containerFailure();
+        checker.check(now);
+        Assert.assertEquals(3, notified.size());
+    }
+
+    @Test
+    public void testHigherUrgencyIsPublishedFirst() {
+        config.setIoHealthPublishRatePerSecond(1);
+        config.setIoHealthCheckIntervalMill(1000);
+        // repl_1 recovered by the operator (HEALTHY pending); repl_2 resumes from DOWN in zk and moves to
+        // RECOVERED_PENDING this check: that one is more urgent
+        KeeperMeta meta1 = new KeeperMeta().setHealthState(HealthState.RECOVERED_PENDING.name());
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(meta1);
+        when(keeper2.getCurrentKeeperMeta()).thenReturn(new KeeperMeta().setHealthState(HealthState.DOWN.name()));
+        ackPublications();
+        Assert.assertTrue(checker.recoverToHealthy(keeper1));
+        useFakeClock();
+        baseline(600);
+
+        checker.check(now);
+        Assert.assertEquals(Arrays.asList("repl_2"), notified);
+        Assert.assertEquals(HealthState.RECOVERED_PENDING.name(), meta1.getHealthState());
+
+        now += TimeUnit.SECONDS.toNanos(1);
+        checker.check(now);
+        Assert.assertEquals(Arrays.asList("repl_2", "repl_1"), notified);
+        Assert.assertEquals(HealthState.HEALTHY.name(), meta1.getHealthState());
+    }
+
+    @Test
+    public void testUnlimitedBudgetPublishesEverythingInOneCheck() {
+        List<KeeperMeta> metas = pendingKeepers(12);
+        ackPublications();
+        for (RedisKeeperServer keeper : keepers) {
+            Assert.assertTrue(checker.recoverToHealthy(keeper));
+        }
+        baseline(600);
+
+        checker.check(System.nanoTime());
+
+        Assert.assertEquals(12, notified.size());
+        Assert.assertEquals(12, countHealthy(metas));
+    }
+
+    // ---------------------------------------------------------------- recovery vs check, no shared lock
+
+    /** A check stuck publishing to zk must not hold up an operator recovery. */
+    @Test(timeout = 10_000)
+    public void testRecoveryDoesNotWaitForACheckThatIsPublishing() throws Exception {
+        java.util.concurrent.CountDownLatch inPublish = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        keepers.remove(keeper2);
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(new KeeperMeta());
+        when(keeper2.getCurrentKeeperMeta())
+                .thenReturn(new KeeperMeta().setHealthState(HealthState.RECOVERED_PENDING.name()));
+        checker.addObserver((args, observable) -> {
+            inPublish.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        driveTenantAnomaly();
+        checker.check(System.nanoTime());                 // SICK
+        driveTenantAnomaly();
+        Thread checkThread = new Thread(() -> checker.check(System.nanoTime()));   // DOWN, blocks in publish
+        checkThread.start();
+        Assert.assertTrue(inPublish.await(5, TimeUnit.SECONDS));
+
+        long start = System.nanoTime();
+        Assert.assertTrue(checker.recoverToHealthy(keeper2));
+        Assert.assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 1000);
+
+        release.countDown();
+        checkThread.join(5000);
+    }
+
+    /**
+     * Recovery lands while the check is publishing RECOVERED_PENDING: zk got RECOVERED_PENDING, the decision is
+     * HEALTHY, so the next check publishes HEALTHY instead of believing it is done.
+     */
+    @Test
+    public void testRecoveryDuringPublishIsPublishedOnTheNextCheck() {
+        keepers.remove(keeper2);
+        KeeperMeta meta = new KeeperMeta().setHealthState(HealthState.DOWN.name());
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(meta);
+        boolean[] recovered = {false};
+        checker.addObserver((args, observable) -> {
+            // what KeeperContainerService does: publish whatever is on the meta, acknowledge exactly that
+            HealthState onMeta = HealthState.parse(meta.getHealthState());
+            if (!recovered[0]) {
+                recovered[0] = true;
+                Assert.assertTrue(checker.recoverToHealthy(keeper1));
+            }
+            checker.onElectionReset((String) args, onMeta);
+        });
+        baseline(600);
+
+        checker.check(System.nanoTime());      // zk DOWN, no anomaly -> RECOVERED_PENDING published
+        Assert.assertEquals(HealthState.RECOVERED_PENDING.name(), meta.getHealthState());
+        Assert.assertEquals(HealthState.HEALTHY, checker.state("repl_1"));
+        Assert.assertEquals(1, notified.size());
+
+        checker.check(System.nanoTime());      // HEALTHY still lags zk: published now
+        Assert.assertEquals(2, notified.size());
+        Assert.assertEquals(HealthState.HEALTHY.name(), meta.getHealthState());
+
+        checker.check(System.nanoTime());      // caught up
+        Assert.assertEquals(2, notified.size());
+    }
+
+    // ---------------------------------------------------------------- active DOWN wave
+
+    @Test
+    public void testActiveDownWaveFinishesWithinTenSeconds() {
+        // 5s checks, 10s target: 3 checks (0s, 5s, 10s) -> ceil(9/3), ceil(6/2), ceil(3/1)
+        config.setIoHealthPublishActiveDownMaxSeconds(10);
+        activeKeepers(9);
+        ackPublications();
+        useFakeClock();
+        driveToDown();
+        Assert.assertEquals(3, notified.size());
+
+        tick(5);
+        Assert.assertEquals(6, notified.size());
+        tick(5);
+        Assert.assertEquals(9, notified.size());
+        tick(5);
+        Assert.assertEquals(9, notified.size());
+    }
+
+    @Test
+    public void testActiveDownWaveFinishesWithinFifteenSeconds() {
+        // 4 checks: ceil(9/4)=3, ceil(6/3)=2, ceil(4/2)=2, 2
+        config.setIoHealthPublishActiveDownMaxSeconds(15);
+        activeKeepers(9);
+        ackPublications();
+        useFakeClock();
+        driveToDown();
+        Assert.assertEquals(3, notified.size());
+
+        tick(5);
+        Assert.assertEquals(5, notified.size());
+        tick(5);
+        Assert.assertEquals(7, notified.size());
+        tick(5);
+        Assert.assertEquals(9, notified.size());
+    }
+
+    @Test
+    public void testActiveDownWaveDoesNotUseTheGeneralBudget() {
+        // the general budget allows nothing useful (1 per 5s check), the wave still lands in 2 checks
+        config.setIoHealthPublishRatePerSecond(1);
+        config.setIoHealthCheckIntervalMill(5000);
+        config.setIoHealthPublishActiveDownMaxSeconds(5);
+        activeKeepers(10);
+        ackPublications();
+        useFakeClock();
+        driveToDown();
+        Assert.assertEquals(5, notified.size());
+        tick(5);
+        Assert.assertEquals(10, notified.size());
+    }
+
+    @Test
+    public void testActiveDownAfterTheDeadlineIsPublishedAtOnce() {
+        config.setIoHealthPublishActiveDownMaxSeconds(10);
+        activeKeepers(9);
+        ackPublications();
+        useFakeClock();
+        driveToDown();
+        Assert.assertEquals(3, notified.size());
+
+        // the next check runs late, past the deadline: everything left goes now
+        tick(12);
+        Assert.assertEquals(9, notified.size());
+    }
+
+    /** Replace the keepers with {@code count} active keepers that have no health state in zk yet. */
+    private void activeKeepers(int count) {
+        keepers.clear();
+        RedisKeeperServerState activeState = mock(RedisKeeperServerState.class);
+        when(activeState.keeperState()).thenReturn(KeeperState.ACTIVE);
+        for (long i = 1; i <= count; i++) {
+            RedisKeeperServer keeper = keeper(i);
+            when(keeper.getRedisKeeperServerState()).thenReturn(activeState);
+            keepers.add(keeper);
+        }
+    }
+
+    /** Two anomalous checks: HEALTHY -> SICK (nothing published), then SICK -> DOWN (wave starts). */
+    private void driveToDown() {
+        containerFailure();
+        checker.check(now);
+        Assert.assertTrue(notified.isEmpty());
+        now += TimeUnit.SECONDS.toNanos(5);
+        containerFailure();
+        checker.check(now);
+    }
+
+    private void tick(int seconds) {
+        now += TimeUnit.SECONDS.toNanos(seconds);
+        containerFailure();
+        checker.check(now);
+    }
+
+    /** Replace the keepers with {@code count} keepers whose zk state is RECOVERED_PENDING. */
+    private List<KeeperMeta> pendingKeepers(int count) {
+        keepers.clear();
+        List<KeeperMeta> metas = new ArrayList<>();
+        for (long i = 1; i <= count; i++) {
+            RedisKeeperServer keeper = keeper(i);
+            KeeperMeta meta = new KeeperMeta().setHealthState(HealthState.RECOVERED_PENDING.name());
+            when(keeper.getCurrentKeeperMeta()).thenReturn(meta);
+            keepers.add(keeper);
+            metas.add(meta);
+        }
+        return metas;
+    }
+
+    /** Behave like KeeperContainerService: every notified publication lands in zk. */
+    private void ackPublications() {
+        checker.addObserver((args, observable) -> checker.onElectionReset((String) args, checker.state((String) args)));
+    }
+
+    private static int countHealthy(List<KeeperMeta> metas) {
+        int healthy = 0;
+        for (KeeperMeta meta : metas) {
+            if (HealthState.HEALTHY.name().equals(meta.getHealthState())) {
+                healthy++;
+            }
+        }
+        return healthy;
+    }
+
+    /** 2% failures over 1000 null-tenant tasks: the container ratio rule marks every keeper. */
+    private void containerFailure() {
+        for (int i = 0; i < 980; i++) {
+            record(null, "/data/repl", false);
+        }
+        for (int i = 0; i < 20; i++) {
+            record(null, "/data/repl", true);
+        }
+    }
+
+    @Test
+    public void testApiRejectsRecoveryBeforeRecoveredPending() {
+        KeeperMeta meta = new KeeperMeta().setHealthState(HealthState.DOWN.name());
+        when(keeper1.getCurrentKeeperMeta()).thenReturn(meta);
+
+        Assert.assertFalse(checker.recoverToHealthy(keeper1));
+        Assert.assertEquals(HealthState.DOWN, checker.state("repl_1"));
+        Assert.assertEquals(HealthState.DOWN.name(), meta.getHealthState());
     }
 
     @Test

@@ -70,15 +70,57 @@ public class DefaultDcMetaCacheTest extends AbstractMetaServerTest{
         DcMeta dcMeta = (DcMeta) xpipeMeta.getDcs().values().toArray()[0];
         DcMeta future = MetaCloneFacade.INSTANCE.clone(dcMeta);
         future.getClusters().put("mockTestClusterForChangeSuccess", new ClusterMeta());
-        dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis());
+        // null: the new meta is live
+        Assert.assertNull(dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis() + 1));
         Assert.assertEquals(dcMetaCache.getClusters().size(), future.getClusters().size());
+
+        // same meta again: nothing to apply, still live
+        Assert.assertNull(dcMetaCache.changeDcMeta(future, MetaCloneFacade.INSTANCE.clone(future), System.currentTimeMillis() + 1));
 
         // check change skip
         dcMeta = future;
         future = MetaCloneFacade.INSTANCE.clone(future);
         future.getClusters().put("mockTestClusterForChangeSkip", new ClusterMeta());
-        dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis() - 10000);
+        Assert.assertEquals(DefaultDcMetaCache.NOT_APPLIED_RECENT_MODIFY,
+                dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis() - 10000));
         Assert.assertNotEquals(dcMetaCache.getClusters().size(), future.getClusters().size());
+    }
+
+    @Test
+    public void testApplyIgnoresOlderMetaThanLastApplied() {
+        XpipeMeta xpipeMeta = getXpipeMeta();
+        dcMetaCache.setMetaServerConfig(new UnitTestServerConfig());
+        DcMeta dcMeta = (DcMeta) xpipeMeta.getDcs().values().toArray()[0];
+        long now = System.currentTimeMillis() + 10;
+        // initialize the cache the same way the other tests do
+        dcMetaCache.changeDcMeta(dcMeta, MetaCloneFacade.INSTANCE.clone(dcMeta), now);
+
+        DcMeta newer = MetaCloneFacade.INSTANCE.clone(dcMeta);
+        newer.getClusters().put("newerCluster", new ClusterMeta().setId("newerCluster"));
+        dcMetaCache.apply(newer, now + 20);
+
+        // a peer hands over a DcMeta pulled before the one already applied: ignored (counts as live), no roll back
+        DcMeta older = MetaCloneFacade.INSTANCE.clone(dcMeta);
+        dcMetaCache.apply(older, now + 15);
+        Assert.assertTrue(dcMetaCache.getClusters().stream().anyMatch(c -> "newerCluster".equals(c.getId())));
+    }
+
+    /** Not applied (cluster modified after the pull started) is a failure with the reason. */
+    @Test
+    public void testApplyNotAppliedThrowsWithReason() {
+        XpipeMeta xpipeMeta = getXpipeMeta();
+        dcMetaCache.setMetaServerConfig(new UnitTestServerConfig());
+        DcMeta dcMeta = (DcMeta) xpipeMeta.getDcs().values().toArray()[0];
+        // initialize the cache the same way the other tests do
+        dcMetaCache.changeDcMeta(dcMeta, MetaCloneFacade.INSTANCE.clone(dcMeta), System.currentTimeMillis() + 10);
+        DcMeta future = MetaCloneFacade.INSTANCE.clone(dcMeta);
+        future.getClusters().put("pulledTooEarly", new ClusterMeta().setId("pulledTooEarly"));
+        try {
+            dcMetaCache.apply(future, System.currentTimeMillis() - 10000);
+            Assert.fail("expected not applied");
+        } catch (IllegalStateException e) {
+            Assert.assertEquals(DefaultDcMetaCache.NOT_APPLIED_RECENT_MODIFY, e.getMessage());
+        }
     }
 
     @Test
