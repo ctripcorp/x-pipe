@@ -150,12 +150,26 @@ public class DcMetaReloadControllerTest {
 
     @Test
     public void testLocalNotAppliedCarriesReason() throws Exception {
-        doThrow(new IllegalStateException("rejected: 120 changes exceed 100")).when(dcMetaReloader).apply(any(), anyLong());
+        when(dcMetaReloader.apply(any(), anyLong())).thenReturn("rejected: 120 changes exceed 100");
 
         DcMetaReloadResult result = controller.reload().get(0);
 
         Assert.assertFalse(result.isSuccess());
         Assert.assertEquals("rejected: 120 changes exceed 100", result.getMessage());
+    }
+
+    /** An apply that throws is reported for that instance; the peers' results are still returned. */
+    @Test
+    public void testLocalApplyExceptionReportedWithPeers() throws Exception {
+        startPeer(new AtomicReference<>(), new AtomicReference<>(), "{\"serverId\":0,\"success\":true}");
+        doThrow(new IllegalArgumentException("bad meta")).when(dcMetaReloader).apply(any(), anyLong());
+
+        List<DcMetaReloadResult> results = controller.reload();
+
+        Assert.assertEquals(results.toString(), 2, results.size());
+        Assert.assertFalse(results.get(0).isSuccess());
+        Assert.assertTrue(results.get(0).getMessage(), results.get(0).getMessage().contains("bad meta"));
+        Assert.assertTrue(results.get(1).isSuccess());
     }
 
     /** The peer turns the age into a load time on its own clock. */

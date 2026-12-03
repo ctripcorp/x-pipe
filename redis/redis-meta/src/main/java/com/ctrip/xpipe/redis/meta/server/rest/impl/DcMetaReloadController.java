@@ -149,9 +149,14 @@ public class DcMetaReloadController {
     @VisibleForTesting
     DcMetaReloadResult applyLocal(int serverId, String address, DcMeta dcMeta, long loadTime) {
         try {
-            dcMetaReloader.apply(dcMeta, loadTime);
+            String notApplied = dcMetaReloader.apply(dcMeta, loadTime);
+            if (notApplied != null) {
+                logger.warn("[applyLocal] not applied: {}", notApplied);
+                return DcMetaReloadResult.failed(serverId, address, notApplied);
+            }
             return DcMetaReloadResult.success(serverId, address);
         } catch (Exception e) {
+            // e.g. a DcMeta that cannot be built: report this instance, keep the peers' results
             logger.warn("[applyLocal] fail: {}", rootMessage(e));
             return DcMetaReloadResult.failed(serverId, address, rootMessage(e));
         }
@@ -195,7 +200,7 @@ public class DcMetaReloadController {
             return null;
         }
         if (th instanceof IllegalStateException && th.getMessage() != null) {
-            // not-applied reasons from DcMetaReloader.apply are already readable
+            // e.g. pull failures: already readable
             return th.getMessage();
         }
         Throwable root = th;

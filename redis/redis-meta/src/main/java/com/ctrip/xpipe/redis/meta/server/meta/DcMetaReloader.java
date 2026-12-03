@@ -35,8 +35,8 @@ public interface DcMetaReloader {
      * with the periodic refresh. A DcMeta older than the last one applied here is ignored: the newer one already
      * contains everything that was in the DB at that time, so it counts as live.
      *
-     * @throws IllegalStateException when the DcMeta is not live afterwards; the message says why (cluster modified
-     * after the pull started, too many changes)
+     * @return null when the DcMeta is live afterwards (applied, nothing differed, or older than the one applied);
+     * otherwise why it was not applied (cluster modified after the pull started, too many changes)
      */
-    void apply(DcMeta future, long loadTime);
+    String apply(DcMeta future, long loadTime);
 }
