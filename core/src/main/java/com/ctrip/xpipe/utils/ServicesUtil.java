@@ -1,14 +1,15 @@
 package com.ctrip.xpipe.utils;
 
-import com.ctrip.xpipe.api.kafka.KafkaService;
 import com.ctrip.xpipe.api.config.Config;
 import com.ctrip.xpipe.api.config.ConfigProvider;
 import com.ctrip.xpipe.api.email.EmailService;
 import com.ctrip.xpipe.api.foundation.FoundationService;
+import com.ctrip.xpipe.api.kafka.KafkaService;
 import com.ctrip.xpipe.api.lifecycle.Ordered;
 import com.ctrip.xpipe.api.migration.DcMapper;
 import com.ctrip.xpipe.api.migration.OuterClientService;
 import com.ctrip.xpipe.api.migration.auto.MonitorServiceFactory;
+import com.ctrip.xpipe.api.network.OfficeNetworkService;
 import com.ctrip.xpipe.api.organization.Organization;
 import com.ctrip.xpipe.api.sso.LogoutHandler;
 import com.ctrip.xpipe.api.sso.UserInfo;
@@ -83,6 +84,10 @@ public class ServicesUtil {
 
 	public static MonitorServiceFactory getMonitorServiceFactory() {
 		return load(MonitorServiceFactory.class);
+	}
+
+	public static OfficeNetworkService getOfficeNetworkService() {
+		return load(OfficeNetworkService.class);
 	}
 
 	public static KafkaService getKafkaService() {

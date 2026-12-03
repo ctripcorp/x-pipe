@@ -81,6 +81,7 @@ public class ConsoleConfigBean extends AbstractConfigBean {
     public static final String KEY_CONSOLE_KEEPER_DEFAULT_PRIORITY_BM = "console.keeper.default.priority.bm";
 
     public static final String KEY_CONSOLE_KEEPER_DEFAULT_PRIORITY_TFS = "console.keeper.default.priority.tfs";
+    public static final String KEY_CONSOLE_API_OFFICE_NETWORK_BLOCK_ENABLE = "console.api.office.network.block.enable";
     public static final String KEY_KEEPER_CONTAINER_ADDRESS_REFRESH_INTERVAL_MILLI = "console.keepercontainer.address.refresh.interval.milli";
     public static final String KEY_KEEPER_CONTAINER_ADDRESS_MAX_REMOVED_PERCENT =
             "keepercontainer.address.local.max.removed.percent";
@@ -253,5 +254,9 @@ public class ConsoleConfigBean extends AbstractConfigBean {
 
     public int getKeeperDefaultPriorityTfs() {
         return getIntProperty(KEY_CONSOLE_KEEPER_DEFAULT_PRIORITY_TFS, 0);
+    }
+
+    public boolean isApiOfficeNetworkBlockEnable() {
+        return getBooleanProperty(KEY_CONSOLE_API_OFFICE_NETWORK_BLOCK_ENABLE, false);
     }
 }
