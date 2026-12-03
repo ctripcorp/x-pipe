@@ -21,6 +21,7 @@ import com.ctrip.xpipe.redis.console.controller.api.data.meta.RedisInstanceInfoT
 import com.ctrip.xpipe.redis.console.controller.api.migrate.MigrationApiIntegrationTest;
 import com.ctrip.xpipe.redis.console.controller.api.migrate.MigrationApiTest;
 import com.ctrip.xpipe.redis.console.controller.config.ClusterCheckInterceptorTest;
+import com.ctrip.xpipe.redis.console.controller.config.OfficeNetworkAccessInterceptorTest;
 import com.ctrip.xpipe.redis.console.controller.consoleportal.RedisControllerTest;
 import com.ctrip.xpipe.redis.console.controller.consoleportal.RouteInfoControllerTest;
 import com.ctrip.xpipe.redis.console.controller.consoleportal.migration.ExclusiveThreadsForMigrationTest;
@@ -237,6 +238,7 @@ import org.junit.runners.Suite.SuiteClasses;
         NettyKeyedPoolClientFactoryTest.class,
         UnhealthyClusterCheckerTest.class,
         ClusterCheckInterceptorTest.class,
+        OfficeNetworkAccessInterceptorTest.class,
         DefaultReactorMetaServerConsoleServiceEmptyBodyTest.class,
 
         MigrationEventConcurrentCreateTest.class,
