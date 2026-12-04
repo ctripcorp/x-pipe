@@ -97,6 +97,11 @@ public class LocalProxyConfig implements ProxyConfig {
     }
 
     @Override
+    public int getDirectMemoryRejectPercent() {
+        return 0;
+    }
+
+    @Override
     public CompressAlgorithm getCompressAlgorithm() {
         return new CompressAlgorithm() {
             @Override
