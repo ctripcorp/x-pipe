@@ -70,6 +70,8 @@ public class DefaultProxyConfig extends AbstractConfigBean implements ProxyConfi
 
     private static final String ALLOW_CLOSE_CHANNEL = "proxy.allow.close.channel";
 
+    private static final String KEY_DIRECT_MEMORY_REJECT_PERCENT = "proxy.direct.memory.reject.percent";
+
     public DefaultProxyConfig() {
         CompositeConfig compositeConfig = new CompositeConfig();
         compositeConfig.addConfig(Config.DEFAULT);
@@ -221,5 +223,10 @@ public class DefaultProxyConfig extends AbstractConfigBean implements ProxyConfi
     @Override
     public boolean allowCloseChannel() {
         return getBooleanProperty(ALLOW_CLOSE_CHANNEL, true);
+    }
+
+    @Override
+    public int getDirectMemoryRejectPercent() {
+        return getIntProperty(KEY_DIRECT_MEMORY_REJECT_PERCENT, 80);
     }
 }
