@@ -163,7 +163,7 @@ elif [ $ENV = "FWS" ] || [ $ENV = "FAT" ];then
     MAX_META_SPACE=512
     JAVA_OPTS="$JAVA_OPTS -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005 -Xms${USED_MEM}g -Xmx${USED_MEM}g -XX:+AlwaysPreTouch  -XX:MaxDirectMemorySize=${MAX_DIRECT}g -XX:MetaspaceSize=${META_SPACE}m -XX:MaxMetaspaceSize=${MAX_META_SPACE}m"
 elif [ $ENV = "UAT" ];then
-    #UAT环境启动前先根据group.id修正idc/az配置（应用启动时会读取server.properties，必须在启动前完成）
+    #UAT环境启动前先根据group.name修正idc/az配置（应用启动时会读取server.properties，必须在启动前完成）
     #先把随包发布的脚本安装到/opt/data/（持久化目录），安装后存在则执行，不存在则跳过
     SET_IDC_SCRIPT=/opt/data/setIdcBasedOnGroupId.sh
     installPersistentScript $FULL_DIR/setIdcBasedOnGroupId.sh $SET_IDC_SCRIPT
