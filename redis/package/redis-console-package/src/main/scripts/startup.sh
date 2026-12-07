@@ -105,6 +105,22 @@ function tryRemoveJarLog() {
     appname=$2
     find "$logdir" -type f -name "$appname_*.log" -delete
 }
+#把脚本安装到持久化目录，目标缺失或内容不一致时更新，失败仅告警不阻塞启动
+function installPersistentScript(){
+    src=$1
+    dest=$2
+    if [ ! -f $src ];then
+        return
+    fi
+    if [ -f $dest ] && cmp -s $src $dest;then
+        return
+    fi
+    if cp $src $dest 2>/dev/null;then
+        echo "已将 ${src} 安装到 ${dest}"
+    else
+        echo "警告：无法将 ${src} 安装到 ${dest}，跳过（请检查目标目录权限）"
+    fi
+}
 
 #VARS
 FULL_DIR=`getCurrentRealPath`
@@ -147,6 +163,16 @@ elif [ $ENV = "FWS" ] || [ $ENV = "FAT" ];then
     MAX_META_SPACE=512
     JAVA_OPTS="$JAVA_OPTS -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005 -Xms${USED_MEM}g -Xmx${USED_MEM}g -XX:+AlwaysPreTouch  -XX:MaxDirectMemorySize=${MAX_DIRECT}g -XX:MetaspaceSize=${META_SPACE}m -XX:MaxMetaspaceSize=${MAX_META_SPACE}m"
 elif [ $ENV = "UAT" ];then
+    #UAT环境启动前先根据group.id修正idc/az配置（应用启动时会读取server.properties，必须在启动前完成）
+    #先把随包发布的脚本安装到/opt/data/（持久化目录），安装后存在则执行，不存在则跳过
+    SET_IDC_SCRIPT=/opt/data/setIdcBasedOnGroupId.sh
+    installPersistentScript $FULL_DIR/setIdcBasedOnGroupId.sh $SET_IDC_SCRIPT
+    if [ -f $SET_IDC_SCRIPT ];then
+        echo "发现 ${SET_IDC_SCRIPT}，开始执行"
+        bash $SET_IDC_SCRIPT
+    else
+        echo "${SET_IDC_SCRIPT} 不存在，跳过执行"
+    fi
     #GB
     USED_MEM=`getSafeXmx`
     MAX_DIRECT=100
