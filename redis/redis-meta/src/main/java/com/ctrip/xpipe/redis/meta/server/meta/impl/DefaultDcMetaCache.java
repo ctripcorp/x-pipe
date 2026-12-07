@@ -18,6 +18,7 @@ import com.ctrip.xpipe.redis.core.route.RouteChooseStrategyFactory;
 import com.ctrip.xpipe.redis.meta.server.config.MetaServerConfig;
 import com.ctrip.xpipe.redis.meta.server.keeper.elect.KeeperPriorityUtils;
 import com.ctrip.xpipe.redis.meta.server.meta.DcMetaCache;
+import com.ctrip.xpipe.redis.meta.server.meta.DcMetaReloader;
 import com.ctrip.xpipe.tuple.Pair;
 import com.ctrip.xpipe.utils.*;
 import com.google.common.collect.Maps;
@@ -39,7 +40,7 @@ import java.util.concurrent.locks.ReentrantLock;
  *         Jul 7, 2016
  */
 @Component
-public class DefaultDcMetaCache extends AbstractLifecycleObservable implements DcMetaCache, Runnable, TopElement {
+public class DefaultDcMetaCache extends AbstractLifecycleObservable implements DcMetaCache, DcMetaReloader, Runnable, TopElement {
 
 	public static final String META_MODIFY_JUST_NOW_TEMPLATE = "current dc meta modifyTime {}, loadTime {}";
 
@@ -134,21 +135,53 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 		super.doStop();
 	}
 
+	/** Serializes the periodic refresh and {@link #apply} so two DcMetas are never compared/applied concurrently. */
+	private final Object refreshLock = new Object();
+
+	/** loadTime of the newest DcMeta applied (or found identical); older DcMetas handed by peers are ignored. */
+	private volatile long lastAppliedLoadTime = 0;
+
 	@Override
 	public void run() {
 
 		try {
 			if (consoleService != null) {
-				long metaLoadTime = System.currentTimeMillis();
-				DcMeta future = loadMetaFromConsole();
-				lastSuccessfulLoadMilli.set(System.currentTimeMillis());
-				DcMeta current = dcMetaManager.get().getDcMeta();
-
-				changeDcMeta(current, future, metaLoadTime);
-				checkRouteChange(current, future);
+				Pulled pulled = pull();
+				// not applied (recent cluster modify, too many changes) is logged inside; the next round retries
+				apply(pulled.getDcMeta(), pulled.getLoadTime());
 			}
 		} catch (Throwable th) {
 			logger.error("[run]" + th.getMessage());
+		}
+	}
+
+	@Override
+	public Pulled pull() {
+		if (consoleService == null) {
+			throw new IllegalStateException("no console service, meta is loaded from file");
+		}
+		long metaLoadTime = System.currentTimeMillis();
+		DcMeta future = loadMetaFromConsole();
+		lastSuccessfulLoadMilli.set(System.currentTimeMillis());
+		return new Pulled(future, metaLoadTime);
+	}
+
+	@Override
+	public String apply(DcMeta future, long metaLoadTime) {
+		String notApplied = null;
+		synchronized (refreshLock) {
+			if (metaLoadTime < lastAppliedLoadTime) {
+				logger.info("[apply][ignore older meta]loadTime={}, lastApplied={}", metaLoadTime, lastAppliedLoadTime);
+				return notApplied;
+			}
+			DcMeta current = dcMetaManager.get().getDcMeta();
+			notApplied = changeDcMeta(current, future, metaLoadTime);
+			if (notApplied != null) {
+				return  notApplied;
+			}
+			checkRouteChange(current, future);
+			lastAppliedLoadTime = metaLoadTime;
+			return notApplied;
 		}
 	}
 
@@ -157,12 +190,15 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 		return consoleService.getDcMeta(currentDc, types);
 	}
 
+	static final String NOT_APPLIED_RECENT_MODIFY = "skipped: cluster modified after the pull started, next refresh applies";
+
+	/** @return null when {@code future} is live (applied, or nothing differed), otherwise why it was not applied */
 	@VisibleForTesting
-	protected void changeDcMeta(DcMeta current, DcMeta future, final long metaLoadTime) {
+	protected String changeDcMeta(DcMeta current, DcMeta future, final long metaLoadTime) {
 
 		if (!mayMetaUpdateFromConsole(metaLoadTime)) {
 			logger.info("[run][skip change dc meta]" + META_MODIFY_JUST_NOW_TEMPLATE, metaModifyTime.get(), metaLoadTime);
-			return;
+			return NOT_APPLIED_RECENT_MODIFY;
 		}
 
 		KeeperPriorityUtils.normalizeDcMeta(future);
@@ -175,7 +211,7 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 			logger.error("[run][modify count size too big]{}, {}, {}", META_MODIFY_PROTECT_COUNT,
 					dcMetaComparator.totalChangedCount(), dcMetaComparator);
 			EventMonitor.DEFAULT.logAlertEvent("remove too many:" + dcMetaComparator.totalChangedCount());
-			return;
+			return "rejected: " + dcMetaComparator.totalChangedCount() + " changes exceed " + META_MODIFY_PROTECT_COUNT;
 		}
 
 		DcMetaManager newDcMetaManager = DefaultDcMetaManager.buildFromDcMeta(future);
@@ -189,7 +225,7 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 
 		if (!dcMetaUpdated) {
 			logger.info("[run][skip change dc meta]" + META_MODIFY_JUST_NOW_TEMPLATE, metaModifyTime, metaLoadTime);
-			return;
+			return NOT_APPLIED_RECENT_MODIFY;
 		}
 
 		logger.info("[run][change dc meta]");
@@ -202,6 +238,7 @@ public class DefaultDcMetaCache extends AbstractLifecycleObservable implements D
 			);
 			notifyObservers(dcMetaComparator);
 		}
+		return null;
 	}
 
 	private int drClusterNums(DcMetaComparator comparator) {

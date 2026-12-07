@@ -3,13 +3,17 @@ package com.ctrip.xpipe.redis.keeper.container;
 import com.ctrip.xpipe.AbstractTest;
 import com.ctrip.xpipe.api.cluster.LeaderElectorManager;
 import com.ctrip.xpipe.api.lifecycle.ComponentRegistry;
+import com.ctrip.xpipe.api.lifecycle.LifecycleState;
 import com.ctrip.xpipe.redis.core.entity.KeeperMeta;
 import com.ctrip.xpipe.redis.core.entity.KeeperTransMeta;
+import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerHealthSummary;
 import com.ctrip.xpipe.redis.core.meta.HealthState;
+import com.ctrip.xpipe.redis.core.meta.KeeperState;
 import com.ctrip.xpipe.redis.core.store.ClusterId;
 import com.ctrip.xpipe.redis.core.store.ReplId;
 import com.ctrip.xpipe.redis.core.store.ShardId;
 import com.ctrip.xpipe.redis.keeper.RedisKeeperServer;
+import com.ctrip.xpipe.redis.keeper.RedisKeeperServerState;
 import com.ctrip.xpipe.redis.keeper.config.DefaultKeeperConfig;
 import com.ctrip.xpipe.redis.keeper.config.KeeperConfig;
 import com.ctrip.xpipe.redis.keeper.config.KeeperContainerConfig;
@@ -27,6 +31,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.io.File;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -246,51 +252,174 @@ public class KeeperContainerServiceTest extends AbstractTest {
     }
 
     @Test
-    public void testContainerUnhealthy_ResetKeeperLeader() {
+    public void testContainerUnhealthy_ResetActiveKeeper() {
         keeperContainerService.setRedisKeeperServers(Collections.singletonMap("test", redisKeeperServer));
-        when(redisKeeperServer.isLeader()).thenReturn(false);
+        RedisKeeperServerState state = mock(RedisKeeperServerState.class);
+        when(redisKeeperServer.getRedisKeeperServerState()).thenReturn(state);
+
+        // latch leader but BACKUP: MetaServer did not make it active, nothing to step down
+        lenient().when(redisKeeperServer.isLeader()).thenReturn(true);
+        when(state.keeperState()).thenReturn(KeeperState.BACKUP);
+        when(redisKeeperServer.getLastElectionResetTime()).thenReturn(0L);
         keeperContainerService.update(HealthState.DOWN, null);
         verify(redisKeeperServer, never()).resetElection();
 
-        when(redisKeeperServer.isLeader()).thenReturn(true);
+        // ACTIVE but not the first latch node (elected by priority/health): must step down
+        lenient().when(redisKeeperServer.isLeader()).thenReturn(false);
+        when(state.keeperState()).thenReturn(KeeperState.ACTIVE);
         when(redisKeeperServer.getLastElectionResetTime()).thenReturn(System.currentTimeMillis()/1000);
         keeperContainerService.update(HealthState.DOWN, null);
         verify(redisKeeperServer, never()).resetElection();
 
-
-        when(redisKeeperServer.isLeader()).thenReturn(true);
         when(redisKeeperServer.getLastElectionResetTime()).thenReturn(0L);
         keeperContainerService.update(HealthState.HEALTHY, null);
         verify(redisKeeperServer, never()).resetElection();
 
-        when(redisKeeperServer.isLeader()).thenReturn(true);
-        when(redisKeeperServer.getLastElectionResetTime()).thenReturn(0L);
         keeperContainerService.update(HealthState.DOWN, null);
         verify(redisKeeperServer, times(1)).resetElection();
     }
 
-    /** A backup keeper must publish its own health state too, or the metaserver could promote it. */
     @Test
-    public void testTfsHealthResetsNonLeaderKeeper() {
-        keeperContainerService.setRedisKeeperServers(Collections.singletonMap("repl_1", redisKeeperServer));
-        when(redisKeeperServer.isLeader()).thenReturn(false);
-        when(redisKeeperServer.getLastElectionResetTime()).thenReturn(0L);
+    public void testRecoverAllHealthStateReportsEachKeeper() {
+        TfsHealthChecker checker = mock(TfsHealthChecker.class);
+        ReflectionTestUtils.setField(keeperContainerService, "tfsHealthChecker", checker);
+        LifecycleState started = mock(LifecycleState.class);
+        when(started.isStarted()).thenReturn(true);
+        RedisKeeperServer ok = mock(RedisKeeperServer.class);
+        RedisKeeperServer rejected = mock(RedisKeeperServer.class);
+        Map<String, RedisKeeperServer> servers = new LinkedHashMap<>();
+        servers.put("repl_1", ok);
+        servers.put("repl_2", rejected);
+        for (RedisKeeperServer s : servers.values()) {
+            when(s.getLifecycleState()).thenReturn(started);
+            when(s.isTfsMode()).thenReturn(true);
+        }
+        when(ok.getReplId()).thenReturn(ReplId.from(1L));
+        when(rejected.getReplId()).thenReturn(ReplId.from(2L));
+        when(rejected.getCurrentKeeperMeta()).thenReturn(new KeeperMeta().setHealthState(HealthState.DOWN.name()));
+        keeperContainerService.setRedisKeeperServers(servers);
+        when(checker.recoverToHealthy(ok)).thenReturn(true);
+        when(checker.recoverToHealthy(rejected)).thenReturn(false);
+        when(checker.publishUnlimited()).thenReturn(false);
 
-        keeperContainerService.update("repl_1", mock(TfsHealthChecker.class));
+        Map<Long, String> results = keeperContainerService.recoverAllHealthState();
 
-        verify(redisKeeperServer, times(1)).resetElection();
+        assertEquals("OK", results.get(1L));
+        assertTrue(results.get(2L), results.get(2L).contains("rejected in state DOWN"));
+        verify(ok, never()).publishElectionData();
     }
 
     @Test
-    public void testTfsHealthSkipsUnknownKeeperAndThrottledReset() {
+    public void testHealthSummaryCountsPublishedHealth() {
+        Map<String, RedisKeeperServer> servers = new LinkedHashMap<>();
+        String[] states = {null, "HEALTHY", "SICK", "RECOVERED_PENDING", "RECOVERED_PENDING", "legacy"};
+        for (int i = 0; i < states.length; i++) {
+            RedisKeeperServer s = mock(RedisKeeperServer.class);
+            when(s.getCurrentKeeperMeta()).thenReturn(new KeeperMeta().setHealthState(states[i]));
+            servers.put("repl_" + i, s);
+        }
+        servers.put("repl_no_meta", mock(RedisKeeperServer.class));
+        keeperContainerService.setRedisKeeperServers(servers);
+
+        KeeperContainerHealthSummary summary = keeperContainerService.healthSummary();
+
+        assertEquals(7, summary.getKeeperCount());
+        // null, HEALTHY, unknown value and missing meta count as healthy, like election
+        assertEquals(4, summary.getHealthyKeeperCount());
+        assertEquals(1, summary.getSickKeeperCount());
+        assertEquals(2, summary.getPendingKeeperCount());
+        assertEquals(0, summary.getDownKeeperCount());
+        assertEquals(KeeperContainerHealthSummary.STATE_PENDING, summary.getState());
+
+        RedisKeeperServer down = mock(RedisKeeperServer.class);
+        when(down.getCurrentKeeperMeta()).thenReturn(new KeeperMeta().setHealthState(HealthState.DOWN.name()));
+        servers.put("repl_down", down);
+        assertEquals(KeeperContainerHealthSummary.STATE_DOWN, keeperContainerService.healthSummary().getState());
+
+        keeperContainerService.setRedisKeeperServers(new LinkedHashMap<>());
+        KeeperContainerHealthSummary empty = keeperContainerService.healthSummary();
+        assertEquals(0, empty.getKeeperCount());
+        assertEquals(KeeperContainerHealthSummary.STATE_HEALTHY, empty.getState());
+    }
+    @Test
+    public void testRecoverTfsHealthPublishesHealthyStateImmediately() {
+        ReplId replId = ReplId.from(1L);
+        TfsHealthChecker checker = mock(TfsHealthChecker.class);
+        LifecycleState lifecycleState = mock(LifecycleState.class);
+        keeperContainerService.setRedisKeeperServers(Collections.singletonMap(replId.toString(), redisKeeperServer));
+        ReflectionTestUtils.setField(keeperContainerService, "tfsHealthChecker", checker);
+        when(redisKeeperServer.getLifecycleState()).thenReturn(lifecycleState);
+        when(lifecycleState.isStarted()).thenReturn(true);
+        when(redisKeeperServer.isTfsMode()).thenReturn(true);
+        when(checker.recoverToHealthy(redisKeeperServer)).thenReturn(true);
+        when(checker.publishUnlimited()).thenReturn(true);
+        when(redisKeeperServer.publishElectionData()).thenReturn(true);
+
+        keeperContainerService.recoverHealthState(replId);
+
+        verify(checker).recoverToHealthy(redisKeeperServer);
+        verify(checker).markPublishing(redisKeeperServer);
+        verify(redisKeeperServer).publishElectionData();
+        verify(checker).onElectionReset(replId.toString(), HealthState.HEALTHY);
+        verify(redisKeeperServer, never()).resetElection();
+    }
+
+    /** With a publish budget the recovery is only accepted; the health checker publishes it in batches. */
+    @Test
+    public void testRecoverTfsHealthIsDeferredToCheckerWhenRateLimited() {
+        ReplId replId = ReplId.from(1L);
+        TfsHealthChecker checker = mock(TfsHealthChecker.class);
+        LifecycleState lifecycleState = mock(LifecycleState.class);
+        keeperContainerService.setRedisKeeperServers(Collections.singletonMap(replId.toString(), redisKeeperServer));
+        ReflectionTestUtils.setField(keeperContainerService, "tfsHealthChecker", checker);
+        when(redisKeeperServer.getLifecycleState()).thenReturn(lifecycleState);
+        when(lifecycleState.isStarted()).thenReturn(true);
+        when(redisKeeperServer.isTfsMode()).thenReturn(true);
+        when(checker.recoverToHealthy(redisKeeperServer)).thenReturn(true);
+        when(checker.publishUnlimited()).thenReturn(false);
+
+        keeperContainerService.recoverHealthState(replId);
+
+        verify(checker).recoverToHealthy(redisKeeperServer);
+        verify(checker, never()).markPublishing(redisKeeperServer);
+        verify(redisKeeperServer, never()).publishElectionData();
+        verify(checker, never()).onElectionReset(anyString(), any());
+    }
+
+    /** A backup keeper must publish its own health state too, or the metaserver could promote it. */
+    @Test
+    public void testTfsHealthPublishesNonLeaderKeeperData() {
+        keeperContainerService.setRedisKeeperServers(Collections.singletonMap("repl_1", redisKeeperServer));
+        when(redisKeeperServer.isLeader()).thenReturn(false);
+        when(redisKeeperServer.getLastElectionResetTime()).thenReturn(0L);
+        when(redisKeeperServer.publishElectionData()).thenReturn(true);
+        TfsHealthChecker checker = mock(TfsHealthChecker.class);
+        ReflectionTestUtils.setField(keeperContainerService, "tfsHealthChecker", checker);
+
+        keeperContainerService.update("repl_1", checker);
+
+        verify(redisKeeperServer, times(1)).publishElectionData();
+        verify(redisKeeperServer, never()).resetElection();
+        verify(checker).onElectionReset("repl_1", HealthState.HEALTHY);
+    }
+
+    @Test
+    public void testTfsHealthSkipsUnknownKeeperButIgnoresResetInterval() {
         keeperContainerService.setRedisKeeperServers(Collections.singletonMap("repl_1", redisKeeperServer));
         keeperContainerService.update("repl_2", mock(TfsHealthChecker.class));
-        verify(redisKeeperServer, never()).resetElection();
+        verify(redisKeeperServer, never()).publishElectionData();
 
+        // published a moment ago: the reset interval must not hold back a health publication
+        // (it used to delay an active keeper's DOWN by up to ten minutes)
         when(redisKeeperServer.isLeader()).thenReturn(false);
         when(redisKeeperServer.getLastElectionResetTime()).thenReturn(System.currentTimeMillis() / 1000);
-        keeperContainerService.update("repl_1", mock(TfsHealthChecker.class));
+        when(redisKeeperServer.publishElectionData()).thenReturn(true);
+        TfsHealthChecker checker = mock(TfsHealthChecker.class);
+        ReflectionTestUtils.setField(keeperContainerService, "tfsHealthChecker", checker);
+        keeperContainerService.update("repl_1", checker);
+        verify(redisKeeperServer, times(1)).publishElectionData();
         verify(redisKeeperServer, never()).resetElection();
+        verify(checker).onElectionReset("repl_1", HealthState.HEALTHY);
     }
 
 }

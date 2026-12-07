@@ -2,6 +2,8 @@ package com.ctrip.xpipe;
 
 import com.ctrip.xpipe.api.sso.SsoConfigTest;
 import com.ctrip.xpipe.foundation.DefaultFoundationServiceTest;
+import com.ctrip.xpipe.cluster.LeaderLatchStaleSessionTest;
+import com.ctrip.xpipe.cluster.MutableLeaderLatchTest;
 import com.ctrip.xpipe.cluster.RebuildableLeaderLatchTest;
 import com.ctrip.xpipe.command.*;
 import com.ctrip.xpipe.concurrent.*;
@@ -104,6 +106,8 @@ import org.junit.runners.Suite.SuiteClasses;
         EncryptUtilsTest.class,
         ByteUtilTest.class,
         RebuildableLeaderLatchTest.class,
+        LeaderLatchStaleSessionTest.class,
+        MutableLeaderLatchTest.class,
         ExceptionUtilsTest.class
 })
 public class AllTests {

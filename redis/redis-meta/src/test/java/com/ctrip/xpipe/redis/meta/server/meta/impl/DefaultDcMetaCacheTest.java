@@ -70,15 +70,92 @@ public class DefaultDcMetaCacheTest extends AbstractMetaServerTest{
         DcMeta dcMeta = (DcMeta) xpipeMeta.getDcs().values().toArray()[0];
         DcMeta future = MetaCloneFacade.INSTANCE.clone(dcMeta);
         future.getClusters().put("mockTestClusterForChangeSuccess", new ClusterMeta());
-        dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis());
+        // null: the new meta is live
+        Assert.assertNull(dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis() + 1));
         Assert.assertEquals(dcMetaCache.getClusters().size(), future.getClusters().size());
+
+        // same meta again: nothing to apply, still live
+        Assert.assertNull(dcMetaCache.changeDcMeta(future, MetaCloneFacade.INSTANCE.clone(future), System.currentTimeMillis() + 1));
 
         // check change skip
         dcMeta = future;
         future = MetaCloneFacade.INSTANCE.clone(future);
         future.getClusters().put("mockTestClusterForChangeSkip", new ClusterMeta());
-        dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis() - 10000);
+        Assert.assertEquals(DefaultDcMetaCache.NOT_APPLIED_RECENT_MODIFY,
+                dcMetaCache.changeDcMeta(dcMeta, future, System.currentTimeMillis() - 10000));
         Assert.assertNotEquals(dcMetaCache.getClusters().size(), future.getClusters().size());
+    }
+
+    @Test
+    public void testApplyIgnoresOlderMetaThanLastApplied() {
+        XpipeMeta xpipeMeta = getXpipeMeta();
+        dcMetaCache.setMetaServerConfig(new UnitTestServerConfig());
+        DcMeta dcMeta = (DcMeta) xpipeMeta.getDcs().values().toArray()[0];
+        long now = System.currentTimeMillis() + 10;
+        // initialize the cache the same way the other tests do
+        dcMetaCache.changeDcMeta(dcMeta, MetaCloneFacade.INSTANCE.clone(dcMeta), now);
+
+        DcMeta newer = MetaCloneFacade.INSTANCE.clone(dcMeta);
+        newer.getClusters().put("newerCluster", new ClusterMeta().setId("newerCluster"));
+        Assert.assertNull(dcMetaCache.apply(newer, now + 20));
+
+        // a peer hands over a DcMeta pulled before the one already applied: ignored (counts as live), no roll back
+        DcMeta older = MetaCloneFacade.INSTANCE.clone(dcMeta);
+        Assert.assertNull(dcMetaCache.apply(older, now + 15));
+        Assert.assertTrue(dcMetaCache.getClusters().stream().anyMatch(c -> "newerCluster".equals(c.getId())));
+    }
+
+    /** Not applied (cluster modified after the pull started) returns the reason. */
+    @Test
+    public void testApplyNotAppliedReturnsReason() {
+        XpipeMeta xpipeMeta = getXpipeMeta();
+        dcMetaCache.setMetaServerConfig(new UnitTestServerConfig());
+        DcMeta dcMeta = (DcMeta) xpipeMeta.getDcs().values().toArray()[0];
+        // initialize the cache the same way the other tests do
+        dcMetaCache.changeDcMeta(dcMeta, MetaCloneFacade.INSTANCE.clone(dcMeta), System.currentTimeMillis() + 10);
+        DcMeta future = MetaCloneFacade.INSTANCE.clone(dcMeta);
+        future.getClusters().put("pulledTooEarly", new ClusterMeta().setId("pulledTooEarly"));
+        Assert.assertEquals(DefaultDcMetaCache.NOT_APPLIED_RECENT_MODIFY,
+                dcMetaCache.apply(future, System.currentTimeMillis() - 10000));
+        Assert.assertTrue(dcMetaCache.getClusters().stream().noneMatch(c -> "pulledTooEarly".equals(c.getId())));
+    }
+
+    /**
+     * Logical BU TFS ↔ BM switch: only keeper priority changes, in more clusters than META_MODIFY_PROTECT_COUNT.
+     * Applied: such clusters (no shard / instance added or removed) are counted by drClusterNums and taken off the
+     * protect count, so a large BU can be switched. Guards against tightening that check without handling priority.
+     */
+    @Test
+    public void testKeeperPriorityOnlyChangesNotCountedAsModify() {
+        dcMetaCache.setMetaServerConfig(new UnitTestServerConfig());
+        int clusters = DefaultDcMetaCache.META_MODIFY_PROTECT_COUNT + 5;
+        DcMeta current = dcMetaWithKeepers("jq", clusters, 2);
+        DcMeta future = MetaCloneFacade.INSTANCE.clone(current);
+        for (ClusterMeta cluster : future.getClusters().values()) {
+            cluster.getShards().values().forEach(shard -> shard.getKeepers().get(0).setPriority(0));
+        }
+        long loadTime = System.currentTimeMillis() + 1;
+        dcMetaCache.changeDcMeta(current, MetaCloneFacade.INSTANCE.clone(current), loadTime);
+
+        Assert.assertNull(dcMetaCache.changeDcMeta(current, future, loadTime));
+        Assert.assertEquals(Integer.valueOf(0),
+                dcMetaCache.getClusterMeta(1L).getShards().values().iterator().next().getKeepers().get(0).getPriority());
+    }
+
+    private DcMeta dcMetaWithKeepers(String dc, int clusters, int keepersPerShard) {
+        DcMeta dcMeta = new DcMeta(dc);
+        for (int c = 1; c <= clusters; c++) {
+            ClusterMeta cluster = new ClusterMeta("protect_" + c).setDbId((long) c).setType("ONE_WAY").setActiveDc(dc);
+            ShardMeta shard = new ShardMeta("protect_" + c + "_shard1").setDbId(1000L + c);
+            for (int k = 0; k < keepersPerShard; k++) {
+                shard.addKeeper(new KeeperMeta().setIp("127.0.0.1").setPort(10000 + c * 10 + k)
+                        .setKeeperContainerId((long) (k + 1)).setPriority(k + 1));
+            }
+            shard.addRedis(new RedisMeta().setIp("127.0.0.2").setPort(20000 + c).setMaster(""));
+            cluster.addShard(shard);
+            dcMeta.addCluster(cluster);
+        }
+        return dcMeta;
     }
 
     @Test
