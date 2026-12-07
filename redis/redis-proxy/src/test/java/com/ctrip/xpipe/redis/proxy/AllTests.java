@@ -14,6 +14,7 @@ import com.ctrip.xpipe.redis.proxy.monitor.stats.impl.DefaultPingStatsManagerTes
 import com.ctrip.xpipe.redis.proxy.monitor.stats.impl.DefaultPingStatsTest;
 import com.ctrip.xpipe.redis.proxy.monitor.stats.impl.DefaultSocketStatsManagerTest;
 import com.ctrip.xpipe.redis.proxy.monitor.tunnel.DefaultTunnelMonitorTest;
+import com.ctrip.xpipe.redis.proxy.netty.NettyDirectMemoryStartupOptionsTest;
 import com.ctrip.xpipe.redis.proxy.resource.GlobalTrafficControlManagerTest;
 import com.ctrip.xpipe.redis.proxy.session.DefaultBackendSessionTest;
 import com.ctrip.xpipe.redis.proxy.session.DefaultFrontendSessionTest;
@@ -70,6 +71,9 @@ import org.junit.runners.Suite;
         TestMassTCPPacketWithOneProxyServer.class,
         DefaultTunnelManagerTest.class,
         GlobalTrafficControlManagerTest.class,
+        NettyDirectMemoryStartupOptionsTest.class,
+        DirectMemoryAdmissionHandlerTest.class,
+        ZstdEncoderAllocateOomTest.class,
 
 })
 public class AllTests {

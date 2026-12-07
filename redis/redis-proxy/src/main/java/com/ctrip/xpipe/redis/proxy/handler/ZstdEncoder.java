@@ -8,6 +8,7 @@ import io.netty.channel.*;
 import io.netty.handler.codec.EncoderException;
 import io.netty.handler.codec.MessageToByteEncoder;
 import io.netty.handler.codec.compression.CompressionException;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.concurrent.EventExecutor;
 import io.netty.util.internal.ObjectUtil;
 
@@ -76,7 +77,12 @@ public class ZstdEncoder extends MessageToByteEncoder<ByteBuf> {
 
     @Override
     protected ByteBuf allocateBuffer(ChannelHandlerContext ctx, ByteBuf msg, boolean preferDirect) {
-        return allocateBuffer(ctx, msg, preferDirect, true);
+        try {
+            return allocateBuffer(ctx, msg, preferDirect, true);
+        } catch (Throwable th) {
+            ReferenceCountUtil.safeRelease(msg);
+            throw th;
+        }
     }
 
     private ByteBuf allocateBuffer(ChannelHandlerContext ctx, ByteBuf msg, boolean preferDirect,
