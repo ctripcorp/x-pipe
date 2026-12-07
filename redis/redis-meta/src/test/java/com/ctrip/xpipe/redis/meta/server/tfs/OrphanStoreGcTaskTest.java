@@ -414,8 +414,9 @@ public class OrphanStoreGcTaskTest {
             assertEquals(KeeperRemoveMetric.METRIC_ORPHAN_GC, data.getMetricType());
             assertEquals("fs1", data.getTags().get("tfsId"));
             String status = data.getTags().get("status");
-            // value counts real deletes only
-            assertEquals(KeeperRemoveMetric.STATUS_SUCCESS.equals(status) ? 1 : 0, data.getValue(), 0);
+            // value is 1 for SUCCESS / SKIP, 0 for FAIL / TIMEOUT
+            boolean ok = KeeperRemoveMetric.STATUS_SUCCESS.equals(status) || KeeperRemoveMetric.STATUS_SKIP.equals(status);
+            assertEquals(ok ? 1 : 0, data.getValue(), 0);
             statusByReplId.put(data.getTags().get("replId"), status);
         }
         assertEquals(expectedPoints, statusByReplId.size());

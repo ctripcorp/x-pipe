@@ -3,6 +3,7 @@ package com.ctrip.xpipe.redis.proxy;
 import com.ctrip.xpipe.api.foundation.FoundationService;
 import com.ctrip.xpipe.utils.FastThreadLocalThreadFactory;
 import com.ctrip.xpipe.redis.proxy.config.ProxyConfig;
+import com.ctrip.xpipe.redis.proxy.handler.DirectMemoryAdmissionHandler;
 import com.ctrip.xpipe.redis.proxy.handler.InternalNetworkHandler;
 import com.ctrip.xpipe.redis.proxy.handler.ProxyProtocolDecoder;
 import com.ctrip.xpipe.redis.proxy.handler.ProxyProtocolHandler;
@@ -54,6 +55,8 @@ public class DefaultProxyServer implements ProxyServer {
 
     private ChannelFuture tcpFuture, tlsFuture;
 
+    private DirectMemoryAdmissionHandler directMemoryAdmissionHandler;
+
     private static final int MEGA_BYTE = 1000 * 1000;
 
     public static final int WRITE_LOW_WATER_MARK = Integer.parseInt(System.getProperty("PROXY.LOW.WATER", "" + MEGA_BYTE));
@@ -75,6 +78,7 @@ public class DefaultProxyServer implements ProxyServer {
 
     @Override
     public void start() throws Exception {
+        directMemoryAdmissionHandler = new DirectMemoryAdmissionHandler(config);
         startTcpServer();
         startTlsServer();
     }
@@ -86,6 +90,7 @@ public class DefaultProxyServer implements ProxyServer {
             public void initChannel(SocketChannel ch) throws Exception {
 
                 ChannelPipeline p = ch.pipeline();
+                p.addLast(directMemoryAdmissionHandler);
                 p.addLast(new InternalNetworkHandler(config.getInternalNetworkPrefix()));
                 p.addLast(loggingHandler);
                 p.addLast(new ProxyProtocolDecoder(ProxyProtocolDecoder.DEFAULT_MAX_LENGTH));
@@ -110,6 +115,7 @@ public class DefaultProxyServer implements ProxyServer {
             @Override
             public void initChannel(SocketChannel ch) throws Exception {
                 ChannelPipeline p = ch.pipeline();
+                p.addLast(directMemoryAdmissionHandler);
                 if(!config.noTlsNettyHandler()) {
                     p.addLast(resourceManager.getServerSslHandlerFactory().createSslHandler(ch));
                 }

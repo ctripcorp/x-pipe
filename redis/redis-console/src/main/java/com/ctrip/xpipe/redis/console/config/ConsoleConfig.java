@@ -203,4 +203,9 @@ public interface ConsoleConfig extends CoreConfig, CheckerConfig, AlertConfig {
 	Set<String> getRedisVacantAzCheckDcs();
 
 	int getRedisVacantAzCheckIntervalMilli();
+
+	boolean isApiOfficeNetworkBlockEnable();
+
+	/** whether the current region's consoles take part in office network collecting / blocking */
+	boolean isOfficeNetworkRegion();
 }

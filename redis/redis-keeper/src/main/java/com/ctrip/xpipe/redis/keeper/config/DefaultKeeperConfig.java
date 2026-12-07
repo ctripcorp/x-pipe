@@ -282,6 +282,11 @@ public class DefaultKeeperConfig extends AbstractCoreConfig implements KeeperCon
 	}
 
 	@Override
+	public boolean ckSkip() {
+		return getBooleanProperty(KEY_CK_SKIP, false);
+	}
+
+	@Override
 	public int getRedisMaxBytesLimit() {
 		return getIntProperty(KEY_REDIS_RATE_LIMITE_MAX, 50 * 1024 * 1024);
 	}

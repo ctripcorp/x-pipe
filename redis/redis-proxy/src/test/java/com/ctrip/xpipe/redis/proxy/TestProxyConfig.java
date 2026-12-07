@@ -22,6 +22,9 @@ public class TestProxyConfig implements ProxyConfig {
 
     private boolean compress = false;
 
+    // disabled by default, so other tests do not depend on the JVM's direct memory state
+    private int directMemoryRejectPercent = 0;
+
     @Override
     public int frontendTcpPort() {
         return frontendTcpPort;
@@ -190,5 +193,15 @@ public class TestProxyConfig implements ProxyConfig {
     @Override
     public boolean allowCloseChannel() {
         return true;
+    }
+
+    @Override
+    public int getDirectMemoryRejectPercent() {
+        return directMemoryRejectPercent;
+    }
+
+    public TestProxyConfig setDirectMemoryRejectPercent(int directMemoryRejectPercent) {
+        this.directMemoryRejectPercent = directMemoryRejectPercent;
+        return this;
     }
 }

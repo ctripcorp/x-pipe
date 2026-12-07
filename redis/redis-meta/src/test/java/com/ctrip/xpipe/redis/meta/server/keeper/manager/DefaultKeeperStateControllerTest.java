@@ -8,6 +8,7 @@ import com.ctrip.xpipe.metric.MetricData;
 import com.ctrip.xpipe.metric.MetricProxy;
 import com.ctrip.xpipe.redis.core.entity.KeeperMeta;
 import com.ctrip.xpipe.redis.core.entity.KeeperTransMeta;
+import com.ctrip.xpipe.redis.core.entity.ShardMeta;
 import com.ctrip.xpipe.redis.core.keeper.container.KeeperContainerService;
 import com.ctrip.xpipe.redis.meta.server.AbstractMetaServerTest;
 import com.ctrip.xpipe.redis.meta.server.keeper.KeeperRemoveMetric;
@@ -223,10 +224,11 @@ public class DefaultKeeperStateControllerTest extends AbstractMetaServerTest{
 		add(controller);
 
 		controller.removeKeeper(new KeeperTransMeta(getClusterDbId(), getShardDbId(),
-				new KeeperMeta().setIp("127.0.0.1").setPort(6000)), purge);
+				new KeeperMeta().setIp("127.0.0.1").setPort(6000).setParent(new ShardMeta().setDbId(getShardDbId()))), purge);
 
 		ArgumentCaptor<MetricData> captor = ArgumentCaptor.forClass(MetricData.class);
 		verify(metricProxy, timeout(1000).times(1)).writeBinMultiDataPoint(captor.capture());
+		Assert.assertEquals(String.valueOf(getShardDbId()), captor.getValue().getTags().get("replId"));
 		return captor.getValue();
 	}
 

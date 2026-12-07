@@ -68,6 +68,9 @@ public class CKStore implements Keeperable {
     private volatile boolean isReady;
     private ConfigKeyListener configKeyListener;
 
+    // keeper.ck.skip=true（如没有 kafka 的机房）：不启动、不发送，也不初始化 KafkaService
+    private volatile boolean ckSkipped;
+
     public CKStore(ReplId replId, RedisOpParser redisOpParser, String address, KeeperConfig keeperConfig) {
         this.replId = replId != null ? replId.id() : -1;
         this.redisOpParser = redisOpParser;
@@ -78,6 +81,11 @@ public class CKStore implements Keeperable {
     // ========== 启动与停止 ==========
 
     public void start() {
+        if (isCkSkipOn()) {
+            ckSkipped = true;
+            logger.info("[start][skip] {}=true, ck disabled", KeeperConfig.KEY_CK_SKIP);
+            return;
+        }
         if(ckStarted.compareAndSet(false,true)) {
             metricProxy = MetricProxy.DEFAULT;
             kafkaService = KafkaService.DEFAULT;
@@ -228,6 +236,7 @@ public class CKStore implements Keeperable {
 
 
     public void sendPayloads(List<RedisOpItem> redisOpItems) {
+        if (ckSkipped) return;
         if (checkStopWriteCk()) return;
         MessageEvent event = new MessageEvent();
         event.setRedisOpItem(new RedisOpMultiItem(redisOpItems));
@@ -254,6 +263,22 @@ public class CKStore implements Keeperable {
 
     public boolean checkStopWriteCk() {
         return !isReady || keeperConfig.stopWriteCk();
+    }
+
+    private boolean isCkSkipOn() {
+        if (keeperConfig == null) {
+            return false;
+        }
+        try {
+            return keeperConfig.ckSkip();
+        } catch (Throwable th) {
+            logger.warn("[isCkSkipOn] read {} fail, treat as not skip", KeeperConfig.KEY_CK_SKIP, th);
+            return false;
+        }
+    }
+
+    public boolean isCkSkipped() {
+        return ckSkipped;
     }
 
     // ------ 事务处理 ------

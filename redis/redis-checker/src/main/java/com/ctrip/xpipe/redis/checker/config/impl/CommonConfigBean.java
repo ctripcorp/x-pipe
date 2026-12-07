@@ -10,14 +10,7 @@ import com.ctrip.xpipe.redis.core.route.RouteChooseStrategyFactory;
 import com.ctrip.xpipe.utils.StringUtil;
 import org.springframework.context.annotation.Configuration;
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
@@ -83,6 +76,13 @@ public class CommonConfigBean extends AbstractConfigBean {
     public static final String KEY_REDIS_VACANT_AZ_CHECK_DCS = "console.redis.vacant.az.check.dcs";
 
     public static final String KEY_REDIS_VACANT_AZ_CHECK_INTERVAL_MILLI = "console.redis.vacant.az.check.interval.milli";
+
+    public static final String KEY_API_OFFICE_NETWORK_BLOCK_ENABLE = "console.api.office.network.block.enable";
+
+    /** regions whose consoles collect office network segments and block /api from them, e.g. "SHA" or "SHA,SIN" */
+    public static final String KEY_OFFICE_NETWORK_REGIONS = "office.network.regions";
+
+    private static final String DEFAULT_OFFICE_NETWORK_REGIONS = "SHA";
 
     private static final long DEFAULT_ABNORMAL_CLUSTER_STATUS_MONITOR_INTERVAL_MILLI = 60 * 1000L;
 
@@ -286,6 +286,19 @@ public class CommonConfigBean extends AbstractConfigBean {
 
     public int getRedisVacantAzCheckIntervalMilli() {
         return getIntProperty(KEY_REDIS_VACANT_AZ_CHECK_INTERVAL_MILLI, 5 * 60 * 1000);
+    }
+
+    public boolean isApiOfficeNetworkBlockEnable() {
+        return getBooleanProperty(KEY_API_OFFICE_NETWORK_BLOCK_ENABLE, false);
+    }
+
+    public Set<String> getOfficeNetworkRegions() {
+        return getSplitStringSet(getProperty(KEY_OFFICE_NETWORK_REGIONS, DEFAULT_OFFICE_NETWORK_REGIONS).toUpperCase());
+    }
+
+    public boolean isOfficeNetworkRegion() {
+        String region = FoundationService.DEFAULT.getRegion();
+        return region != null && getOfficeNetworkRegions().contains(region.toUpperCase());
     }
 
     private static final class CachedIdcClusterTypes {

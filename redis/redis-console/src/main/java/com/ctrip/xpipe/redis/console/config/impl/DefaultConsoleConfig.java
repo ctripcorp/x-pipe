@@ -756,6 +756,16 @@ public class DefaultConsoleConfig implements ConsoleConfig, ConfigChangeListener
     }
 
     @Override
+    public boolean isApiOfficeNetworkBlockEnable() {
+        return commonConfigBean.isApiOfficeNetworkBlockEnable();
+    }
+
+    @Override
+    public boolean isOfficeNetworkRegion() {
+        return commonConfigBean.isOfficeNetworkRegion();
+    }
+
+    @Override
     public void addListener(ConfigKeyListener listener) {
         this.listenersSet.add(listener);
     }

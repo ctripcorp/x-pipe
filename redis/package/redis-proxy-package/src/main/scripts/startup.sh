@@ -85,6 +85,21 @@ function changePort(){
         sed -i 's/JAVA_OPTS="/JAVA_OPTS="-Dserver.port='$port' /'  $conf
     fi
 }
+function isContainer(){
+    # Captain 容器里有平台注入的 CDOS_* 环境变量和 /opt/container 目录，VM 上都没有
+    [[ -n "$CDOS_CPUS" || -d /opt/container ]]
+}
+function setProperty(){
+    file=$1
+    key=$2
+    value=$3
+    keyRegex=${key//./[.]}
+    if grep -q "^[[:space:]]*${keyRegex}[[:space:]]*=" "$file"; then
+        sed -i "s/^[[:space:]]*${keyRegex}[[:space:]]*=.*/${key} = ${value}/" "$file"
+    else
+        echo "${key} = ${value}" >> "$file"
+    fi
+}
 function getCurrentRealPath(){
     source="${BASH_SOURCE[0]}"
     while [ -h "$source" ]; do # resolve $source until the file is no longer a symlink
@@ -135,6 +150,15 @@ echo log:$LOG_DIR
 changeAndMakeLogDir $FULL_DIR $LOG_DIR
 changePort $FULL_DIR/../$SERVICE_NAME.conf $SERVER_PORT
 
+# 包内 xpipe.properties 的 80/443 给 VM 用；容器不开放 80/443，改成 8070/8443。
+# /opt/data/100013684/xpipe.properties 优先级高于包内配置，它如果配了端口，会覆盖这里的改动。
+XPIPE_PROPERTIES=$FULL_DIR/../config/xpipe.properties
+if isContainer; then
+    setProperty $XPIPE_PROPERTIES proxy.frontend.tcp.port 8070
+    setProperty $XPIPE_PROPERTIES proxy.frontend.tls.port 8443
+    echo "container detected, proxy ports:" `grep '^proxy\.frontend\.' $XPIPE_PROPERTIES`
+fi
+
 #get total memory
 ENV=`getEnv`
 echo "current env:"$ENV
@@ -143,7 +167,7 @@ echo "current env:"$ENV
   XMN=`getSafeXmn $USED_MEM`
   MAX_DIRECT=`getSafeMaxDirect`
   JAVA_OPTS="$JAVA_OPTS -Xms${USED_MEM}m -Xmx${USED_MEM}m -Xmn${XMN}m -XX:+AlwaysPreTouch  -XX:MaxDirectMemorySize=${MAX_DIRECT}m"
-export JAVA_OPTS="-server $JAVA_OPTS -XX:+UnlockExperimentalVMOptions -XX:+UseZGC -XX:MaxTenuringThreshold=1 --add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED -Dio.netty.tryReflectionSetAccessible=true -Dio.netty.maxDirectMemory=-1 -XX:MetaspaceSize=128m -XX:MaxMetaspaceSize=128m -XX:+HeapDumpOnOutOfMemoryError -XX:-OmitStackTraceInFastThrow -Duser.timezone=Asia/Shanghai -Dlog4j2.asyncLoggerRingBufferSize=32768 -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xlog:safepoint,classhisto*=trace,age*,gc*=info:file=$LOG_DIR/gc-%t.log:time,tid,tags:filecount=5,filesize=50m -XX:HeapDumpPath=$LOG_DIR/HeapDumpOnOutOfMemoryError/ -Djava.rmi.server.hostname=${IP} -XX:+FlightRecorder -Djava.security.egd=file:/dev/./urandom"
+export JAVA_OPTS="-server $JAVA_OPTS -XX:+UnlockExperimentalVMOptions -XX:+UseZGC -XX:MaxTenuringThreshold=1 --add-opens java.base/jdk.internal.misc=ALL-UNNAMED --add-opens java.base/java.lang=ALL-UNNAMED --add-opens java.base/java.nio=ALL-UNNAMED -Dio.netty.tryReflectionSetAccessible=true -Dio.netty.maxDirectMemory=-1 -XX:MetaspaceSize=128m -XX:MaxMetaspaceSize=128m -XX:+HeapDumpOnOutOfMemoryError -XX:-OmitStackTraceInFastThrow -Duser.timezone=Asia/Shanghai -Dlog4j2.asyncLoggerRingBufferSize=32768 -Dclient.encoding.override=UTF-8 -Dfile.encoding=UTF-8 -Xlog:safepoint,classhisto*=trace,age*,gc*=info:file=$LOG_DIR/gc-%t.log:time,tid,tags:filecount=5,filesize=50m -XX:HeapDumpPath=$LOG_DIR/HeapDumpOnOutOfMemoryError/ -Djava.rmi.server.hostname=${IP} -XX:+FlightRecorder -Djava.security.egd=file:/dev/./urandom"
 
 # 容器镜像由 Captain 的「jemalloc 服务」装好库，但它只给 tomcat 配 LD_PRELOAD，
 # 且 supervisord 的 app.ini 会把 LD_PRELOAD 清空，所以在这里设置。

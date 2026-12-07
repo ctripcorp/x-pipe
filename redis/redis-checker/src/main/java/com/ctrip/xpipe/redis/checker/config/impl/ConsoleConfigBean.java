@@ -254,4 +254,5 @@ public class ConsoleConfigBean extends AbstractConfigBean {
     public int getKeeperDefaultPriorityTfs() {
         return getIntProperty(KEY_CONSOLE_KEEPER_DEFAULT_PRIORITY_TFS, 0);
     }
+
 }

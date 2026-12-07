@@ -6,6 +6,7 @@ import com.ctrip.xpipe.metric.MetricProxy;
 import com.ctrip.xpipe.metric.MetricProxyException;
 import com.ctrip.xpipe.redis.core.entity.GcOrphanStoreResult;
 import com.ctrip.xpipe.redis.core.entity.KeeperMeta;
+import com.ctrip.xpipe.redis.core.entity.ShardMeta;
 import com.ctrip.xpipe.utils.StringUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,7 +58,8 @@ public class KeeperRemoveMetric {
             metricData.addTag("keeperType", bm ? KEEPER_TYPE_BM : KEEPER_TYPE_TFS);
             metricData.addTag("op", release ? OP_RELEASE : OP_REMOVE);
             metricData.addTag("tfsId", StringUtil.isEmpty(tfsId) ? NONE : tfsId);
-            metricData.addTag("replId", keeperMeta.parent().getDbId()+"");
+            ShardMeta shardMeta = keeperMeta.parent();
+            metricData.addTag("replId", shardMeta == null || shardMeta.getDbId() == null ? NONE : String.valueOf(shardMeta.getDbId()));
             metricProxy.writeBinMultiDataPoint(metricData);
         } catch (Throwable th) {
             logger.debug("[trackRemoveKeeper] fail", th);
@@ -80,8 +82,9 @@ public class KeeperRemoveMetric {
             }
             long now = System.currentTimeMillis();
             for (Long replId : replIds) {
-                GcOrphanStoreResult.Status status = statusByReplId.get(replId);
-                writeOrphanGc(fsId, replId, orphanGcStatus(status), status == GcOrphanStoreResult.Status.FAILED ? 0 : 1, now);
+                String status = orphanGcStatus(statusByReplId.get(replId));
+                // a replId missing from the response is FAIL too, so key the value off the resolved status
+                writeOrphanGc(fsId, replId, status, STATUS_FAIL.equals(status) ? 0 : 1, now);
             }
         } catch (Throwable th) {
             logger.debug("[trackOrphanGc] fail", th);
