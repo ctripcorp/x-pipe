@@ -85,12 +85,15 @@ public class DefaultLeaderElectorTest extends AbstractTest {
 
             List<String> childrenAfter = client.getChildren().forPath(zkPath);
             Assert.assertEquals(childrenBefore, childrenAfter);
-            Stat afterStat = new Stat();
-            Assert.assertEquals("after", new String(client.getData().storingStatIn(afterStat)
-                    .forPath(childPath), StandardCharsets.UTF_8));
-            Assert.assertEquals(beforeStat.getVersion() + 1, afterStat.getVersion());
+            Assert.assertEquals("after", new String(client.getData().forPath(childPath), StandardCharsets.UTF_8));
+            // one write per publication
+            sleep(200);
+            Stat afterStat = client.checkExists().forPath(childPath);
+            int written = afterStat.getVersion() - beforeStat.getVersion();
+            Assert.assertEquals(1, written);
 
             Assert.assertTrue(leaderElector.publishElectionData());
+            sleep(200);
             Stat unchangedStat = client.checkExists().forPath(childPath);
             Assert.assertEquals(afterStat.getVersion(), unchangedStat.getVersion());
         } finally {
@@ -131,6 +134,51 @@ public class DefaultLeaderElectorTest extends AbstractTest {
         } finally {
             leaderElector.stop();
             leaderElector.dispose();
+        }
+    }
+
+    /** Session lost: re-elected behind the other participant, with the latest data, one node only. */
+    @Test
+    public void testSessionLostReElectsAtTheEnd() throws Exception {
+        String zkPath = "/" + getTestName();
+        CuratorFramework other = new DefaultZkConfig(String.format("localhost:%d", zkTestServer.getZkPort())).create();
+        DefaultLeaderElector otherElector = new DefaultLeaderElector(new ElectContext(zkPath, "other"), other);
+        AtomicReference<ElectContext> context = new AtomicReference<>(new ElectContext(zkPath, "before"));
+        DefaultLeaderElector leaderElector = new DefaultLeaderElector(context::get, client);
+        leaderElector.initialize();
+        leaderElector.start();
+        waitForOneChild(zkPath);
+        otherElector.initialize();
+        otherElector.start();
+
+        try {
+            waitConditionUntilTimeOut(leaderElector::hasLeaderShip);
+            context.set(new ElectContext(zkPath, "after"));
+            Assert.assertTrue(leaderElector.publishElectionData());
+
+            KillSession.kill(client.getZookeeperClient().getZooKeeper(),
+                    "localhost:" + zkTestServer.getZkPort());
+
+            waitConditionUntilTimeOut(() -> {
+                try {
+                    List<String> sorted = org.apache.curator.framework.recipes.locks.LockInternals.getSortedChildren(
+                            "latch-", org.apache.curator.framework.recipes.locks.StandardLockInternalsDriver::standardFixForSorting,
+                            client.getChildren().forPath(zkPath));
+                    return sorted.size() == 2
+                            && "other".equals(new String(client.getData().forPath(zkPath + "/" + sorted.get(0)), StandardCharsets.UTF_8))
+                            && "after".equals(new String(client.getData().forPath(zkPath + "/" + sorted.get(1)), StandardCharsets.UTF_8));
+                } catch (Exception e) {
+                    return false;
+                }
+            });
+            waitConditionUntilTimeOut(otherElector::hasLeaderShip);
+            Assert.assertFalse(leaderElector.hasLeaderShip());
+        } finally {
+            leaderElector.stop();
+            leaderElector.dispose();
+            otherElector.stop();
+            otherElector.dispose();
+            other.close();
         }
     }
 
