@@ -6,6 +6,7 @@ import io.netty.buffer.PooledByteBufAllocator;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.embedded.EmbeddedChannel;
+import io.netty.util.concurrent.FastThreadLocalThread;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 
 public class DirectMemoryAdmissionHandlerTest {
 
@@ -97,29 +99,60 @@ public class DirectMemoryAdmissionHandlerTest {
         second.finishAndReleaseAll();
     }
 
+    @Test
+    public void emptyPoolOccupiesNothing() {
+        PooledByteBufAllocator allocator = new PooledByteBufAllocator(true);
+        long max = 4L * allocator.metric().chunkSize();
+
+        Assert.assertEquals(0, DirectMemoryAdmissionHandler.occupiedDirectMemory(allocator, 0, max));
+        Assert.assertEquals(-1, DirectMemoryAdmissionHandler.occupiedDirectMemory(allocator, -1, max));
+    }
+
     /**
-     * Regression: after a peak the pool keeps its chunks (the allocator's used memory stays high), but the memory held
-     * by live buffers drops, and new connections must be accepted again.
+     * Regression: after a peak the pool keeps its chunks (the allocator's used memory stays high), but their pages are
+     * free again, and new connections must be accepted again.
      */
     @Test
     public void acceptAgainAfterBuffersReleasedAlthoughPoolKeepsChunks() {
         PooledByteBufAllocator allocator = new PooledByteBufAllocator(true);
         long max = 4L * allocator.metric().chunkSize();
-        DirectMemoryAdmissionHandler pooled = new DirectMemoryAdmissionHandler(config, allocator::pinnedDirectMemory, () -> max);
+        LongSupplier occupied = () -> DirectMemoryAdmissionHandler.occupiedDirectMemory(
+                allocator, allocator.metric().usedDirectMemory(), max);
+        DirectMemoryAdmissionHandler pooled = new DirectMemoryAdmissionHandler(config, occupied, () -> max);
 
         List<ByteBuf> held = new ArrayList<>();
-        while (allocator.pinnedDirectMemory() * 100 < max * 80) {
+        while (occupied.getAsLong() * 100 < max * 80) {
             held.add(allocator.directBuffer(64 * 1024));
         }
-        Assert.assertFalse("over 80% pinned, should reject", new EmbeddedChannel(pooled).isOpen());
+        Assert.assertFalse("over 80% occupied, should reject", new EmbeddedChannel(pooled).isOpen());
 
         held.forEach(ByteBuf::release);
         Assert.assertTrue("pool keeps its chunks after release", allocator.metric().usedDirectMemory() > 0);
-        Assert.assertEquals(0, allocator.pinnedDirectMemory());
 
         EmbeddedChannel channel = new EmbeddedChannel(pooled);
-        Assert.assertTrue("buffers released, should accept again", channel.isOpen());
+        Assert.assertTrue("pages free again, should accept again", channel.isOpen());
         channel.finishAndReleaseAll();
+    }
+
+    /**
+     * A released small buffer stays in the releasing thread's cache and keeps its subpage: not pinned any more, but
+     * not available to other allocations either, so it counts as occupied.
+     */
+    @Test
+    public void cachedBufferCountsAsOccupiedThoughNotPinned() throws Exception {
+        PooledByteBufAllocator allocator = new PooledByteBufAllocator(true);
+        long max = 4L * allocator.metric().chunkSize();
+        long[] seen = new long[2];
+        Thread t = new FastThreadLocalThread(() -> {
+            allocator.directBuffer(4096).release();
+            seen[0] = allocator.pinnedDirectMemory();
+            seen[1] = DirectMemoryAdmissionHandler.occupiedDirectMemory(allocator, allocator.metric().usedDirectMemory(), max);
+        });
+        t.start();
+        t.join();
+
+        Assert.assertEquals(0, seen[0]);
+        Assert.assertTrue("occupied: " + seen[1], seen[1] >= 4096);
     }
 
     private static class ActiveCounter extends ChannelInboundHandlerAdapter {
