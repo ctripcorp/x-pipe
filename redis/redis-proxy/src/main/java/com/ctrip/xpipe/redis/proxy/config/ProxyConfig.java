@@ -68,7 +68,8 @@ public interface ProxyConfig extends TLSConfig {
     boolean allowCloseChannel();
 
     /**
-     * Reject newly accepted connections once Netty direct memory usage reaches this percent of its limit.
+     * Reject newly accepted connections once the direct memory held by live pooled buffers reaches this percent of
+     * the direct memory limit.
      * @return percent of the direct memory limit; a value <= 0 disables the check
      */
     int getDirectMemoryRejectPercent();
