@@ -7,6 +7,7 @@ import com.ctrip.xpipe.redis.meta.server.cluster.impl.DefaultSlotManager;
 import com.ctrip.xpipe.redis.meta.server.impl.DefaultMetaServers;
 import com.ctrip.xpipe.redis.meta.server.impl.RemoteMetaServer;
 import com.ctrip.xpipe.redis.meta.server.meta.DcMetaCache;
+import com.ctrip.xpipe.redis.meta.server.meta.DcMetaReloader;
 import com.ctrip.xpipe.redis.meta.server.meta.impl.DefaultDcMetaCache;
 import com.ctrip.xpipe.spring.AbstractProfile;
 import com.ctrip.xpipe.spring.RestTemplateFactory;
@@ -72,7 +73,8 @@ public class DeferredResponseTest implements InstantiationAwareBeanPostProcessor
 
     /* internal */
     private DcMetaCache mockDcMetaCache() {
-        DcMetaCache dcMetaCache = Mockito.mock(DcMetaCache.class);
+        // the real bean is also the DcMetaReloader that DcMetaReloadController injects
+        DcMetaCache dcMetaCache = Mockito.mock(DcMetaCache.class, Mockito.withSettings().extraInterfaces(DcMetaReloader.class));
         Mockito.when(dcMetaCache.clusterId2DbId("testcluster")).thenReturn(1L);
         return dcMetaCache;
     }

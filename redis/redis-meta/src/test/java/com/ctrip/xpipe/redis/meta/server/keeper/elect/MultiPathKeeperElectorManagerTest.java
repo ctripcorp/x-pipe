@@ -89,12 +89,7 @@ public class MultiPathKeeperElectorManagerTest extends AbstractKeeperElectorMana
 
         LeaderElector active = addKeeperZkNode(shardDbId, getZkClient(), keeper1);
         LeaderElector backup = addKeeperZkNode(shardDbId, getZkClient(), keeper2);
-        waitConditionUntilTimeOut(()->assertSuccess(()->{
-            verify(currentMetaManager, times(2)).setSurviveKeepers(anyLong(), anyLong(), anyList(), any(KeeperMeta.class));
-        }));
-
-        Assert.assertEquals(Arrays.asList(MetaCloneFacade.INSTANCE.clone(keeper1), MetaCloneFacade.INSTANCE.clone(keeper2)), surviveKeepers.get());
-        Assert.assertEquals("1", activeKeeper.get().getId());
+        waitElected("1", keeper1, keeper2);
     }
 
     @Test
@@ -103,33 +98,33 @@ public class MultiPathKeeperElectorManagerTest extends AbstractKeeperElectorMana
 
         LeaderElector active = addKeeperZkNode(clusterDbId, shardDbId, getZkClient(), keeper1);
         LeaderElector backup = addKeeperZkNode(clusterDbId, shardDbId, getZkClient(), keeper2);
-        waitConditionUntilTimeOut(()->assertSuccess(()->{
-            verify(currentMetaManager, times(2)).setSurviveKeepers(anyLong(), anyLong(), anyList(), any(KeeperMeta.class));
-        }));
+        waitElected("1", keeper1, keeper2);
 
         // active switch to path for ids
         active.stop();
-        waitConditionUntilTimeOut(()->assertSuccess(()->{
-            verify(currentMetaManager, times(3)).setSurviveKeepers(anyLong(), anyLong(), anyList(), any(KeeperMeta.class));
-        }));
-        Assert.assertEquals(Arrays.asList(MetaCloneFacade.INSTANCE.clone(keeper2)), surviveKeepers.get());
-        Assert.assertEquals("2", activeKeeper.get().getId());
+        waitElected("2", keeper2);
 
         active = addKeeperZkNode(shardDbId, getZkClient(), keeper1);
-        waitConditionUntilTimeOut(()->assertSuccess(()->{
-            verify(currentMetaManager, times(4)).setSurviveKeepers(anyLong(), anyLong(), anyList(), any(KeeperMeta.class));
-        }));
-        Assert.assertEquals(Arrays.asList(MetaCloneFacade.INSTANCE.clone(keeper2), MetaCloneFacade.INSTANCE.clone(keeper1)), surviveKeepers.get());
-        Assert.assertEquals("2", activeKeeper.get().getId());
+        waitElected("2", keeper2, keeper1);
 
         // backup switch to path for ids
         backup.stop();
         backup = addKeeperZkNode(shardDbId, getZkClient(), keeper2);
-        waitConditionUntilTimeOut(()->assertSuccess(()->{
-            verify(currentMetaManager, times(6)).setSurviveKeepers(anyLong(), anyLong(), anyList(), any(KeeperMeta.class));
-        }));
-        Assert.assertEquals(Arrays.asList(MetaCloneFacade.INSTANCE.clone(keeper1), MetaCloneFacade.INSTANCE.clone(keeper2)), surviveKeepers.get());
-        Assert.assertEquals("1", activeKeeper.get().getId());
+        waitElected("1", keeper1, keeper2);
+    }
+
+    /**
+     * Waits for the outcome, not for a number of setSurviveKeepers calls: the caches may deliver extra events
+     * (e.g. CONNECTION_RECONNECTED right after the test zk starts), each re-running the election with the same
+     * result, so an exact call count is not stable.
+     */
+    private void waitElected(String activeId, KeeperMeta... survive) throws Exception {
+        List<KeeperMeta> expected = new java.util.ArrayList<>();
+        for (KeeperMeta keeper : survive) {
+            expected.add(MetaCloneFacade.INSTANCE.clone(keeper));
+        }
+        waitConditionUntilTimeOut(() -> expected.equals(surviveKeepers.get())
+                && activeKeeper.get() != null && activeId.equals(activeKeeper.get().getId()));
     }
 
 }
