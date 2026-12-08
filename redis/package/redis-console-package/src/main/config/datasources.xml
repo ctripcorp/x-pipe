@@ -10,7 +10,7 @@
          <url><![CDATA[jdbc:mysql://127.0.0.1:3306/fxxpipedb]]></url>
          <user>root</user>
          <password>root</password>
-         <connectionProperties><![CDATA[useUnicode=true&amp;characterEncoding=UTF-8&amp;autoReconnect=true&amp;connectTimeout=3000&amp;socketTimeout=30000]]></connectionProperties>
+         <connectionProperties><![CDATA[useUnicode=true&amp;characterEncoding=UTF-8&amp;autoReconnect=true]]></connectionProperties>
       </properties>
    </data-source>
 </data-sources>
