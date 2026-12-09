@@ -201,8 +201,6 @@ public class BeaconRouteController extends AbstractConsoleController {
         try {
             Map<String, HostPort> targets = parseShardMasters(cluster, idc, shardMasters);
             transaction.addData("shardMasters", targets);
-            // by the meta cache of current idc instead of ClusterService, which needs DB or, on consoles without DB,
-            // the console with DB: the switch must still work when that console is unreachable
             String clusterName = findClusterNameInCurrentIdc(cluster);
             if (clusterName == null) {
                 throw new IllegalArgumentException("cluster not found in idc " + idc + ": " + cluster);
@@ -213,7 +211,6 @@ public class BeaconRouteController extends AbstractConsoleController {
             for (Map.Entry<String, HostPort> entry : targets.entrySet()) {
                 String shardName = entry.getKey();
                 HostPort target = entry.getValue();
-                // checked by meta cache, ShardService always reads DB and fails on consoles without DB
                 List<RedisMeta> redises = metaCache.getRedisOfDcClusterShard(
                         FoundationService.DEFAULT.getDataCenter(), clusterName, shardName);
                 if (redises == null || redises.isEmpty()) {
