@@ -9,15 +9,16 @@ import com.ctrip.xpipe.redis.console.console.impl.DefaultConsoleService;
 import com.ctrip.xpipe.redis.console.controller.api.vo.RestResponse;
 import com.ctrip.xpipe.redis.console.controller.api.vo.SentinelClusterBeaconRouteItem;
 import com.ctrip.xpipe.redis.console.model.ClusterTbl;
-import com.ctrip.xpipe.redis.console.model.ShardTbl;
 import com.ctrip.xpipe.redis.console.service.ClusterService;
-import com.ctrip.xpipe.redis.console.service.ShardService;
 import com.ctrip.xpipe.redis.core.beacon.BeaconRouteType;
 import com.ctrip.xpipe.redis.console.AbstractConsoleTest;
 import com.ctrip.xpipe.redis.console.migration.auto.MonitorManager;
 import com.ctrip.xpipe.redis.core.beacon.BeaconSystem;
 import com.ctrip.xpipe.redis.core.config.ConsoleCommonConfig;
+import com.ctrip.xpipe.redis.core.entity.ClusterMeta;
+import com.ctrip.xpipe.redis.core.entity.DcMeta;
 import com.ctrip.xpipe.redis.core.entity.RedisMeta;
+import com.ctrip.xpipe.redis.core.entity.XpipeMeta;
 import com.ctrip.xpipe.redis.core.meta.MetaCache;
 import com.google.common.util.concurrent.MoreExecutors;
 import org.junit.Assert;
@@ -72,9 +73,6 @@ public class BeaconRouteControllerTest extends AbstractConsoleTest {
 
     @Mock
     private ClusterService clusterService;
-
-    @Mock
-    private ShardService shardService;
 
     @Mock
     private MetaCache metaCache;
@@ -233,6 +231,60 @@ public class BeaconRouteControllerTest extends AbstractConsoleTest {
 
     @Test
     @SuppressWarnings("unchecked")
+    public void switchMasterShouldRejectShardNotInMeta() {
+        mockLocalSwitchContext();
+        mockClusterInMeta();
+        Mockito.when(metaCache.getRedisOfDcClusterShard(currentIdc, CLUSTER, "shard-c")).thenReturn(Collections.emptyList());
+
+        DeferredResult<RestResponse<Map<String, String>>> result = controller.switchBeaconMaster(request, CLUSTER,
+                currentIdc, shardMasters("shard-c", SLAVE));
+
+        RestResponse<Map<String, String>> response = (RestResponse<Map<String, String>>) result.getResult();
+        Assert.assertEquals(RestResponse.CODE_FAIL, response.getCode());
+        Assert.assertEquals("shard not found: shard-c", response.getMsg());
+        Mockito.verifyNoInteractions(monitorManager, monitorService);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void switchMasterShouldResolveClusterNameIgnoringCase() {
+        mockLocalSwitchContext();
+        mockShardRedises();
+        mockBeaconRoute();
+        Map<String, HostPort> forced = Collections.singletonMap(SHARD, SLAVE);
+        Mockito.when(monitorService.forceFailoverShardMasters(BEACON_SYSTEM, CLUSTER, forced, TIMEOUT_MILLI))
+                .thenReturn(new BeaconResp<>(Collections.singletonMap(SHARD, "SUCCESS")));
+
+        DeferredResult<RestResponse<Map<String, String>>> result = controller.switchBeaconMaster(request,
+                CLUSTER.toUpperCase(), currentIdc, shardMasters(SHARD, SLAVE));
+
+        RestResponse<Map<String, String>> response = (RestResponse<Map<String, String>>) result.getResult();
+        Assert.assertEquals(RestResponse.CODE_SUCCESS, response.getCode());
+        // beacon gets the cluster name in xpipe meta
+        Mockito.verify(monitorService).forceFailoverShardMasters(BEACON_SYSTEM, CLUSTER, forced, TIMEOUT_MILLI);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void switchMasterShouldRejectClusterNotInCurrentIdc() {
+        mockLocalSwitchContext();
+        // cluster-b only exists in another idc
+        XpipeMeta xpipeMeta = mockClusterInMeta();
+        DcMeta remoteDc = new DcMeta(REMOTE_IDC);
+        remoteDc.addCluster(new ClusterMeta("cluster-b"));
+        xpipeMeta.addDc(remoteDc);
+
+        DeferredResult<RestResponse<Map<String, String>>> result = controller.switchBeaconMaster(request, "cluster-b",
+                currentIdc, shardMasters(SHARD, SLAVE));
+
+        RestResponse<Map<String, String>> response = (RestResponse<Map<String, String>>) result.getResult();
+        Assert.assertEquals(RestResponse.CODE_FAIL, response.getCode());
+        Assert.assertEquals("cluster not found in idc " + currentIdc + ": cluster-b", response.getMsg());
+        Mockito.verifyNoInteractions(clusterService, monitorManager, monitorService);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
     public void switchMasterShouldRejectEmptyShardMasters() {
         mockLocalSwitchContext();
 
@@ -368,7 +420,7 @@ public class BeaconRouteControllerTest extends AbstractConsoleTest {
         Assert.assertSame(remoteResponse, result.getResult());
         Assert.assertEquals((long) TIMEOUT_MILLI + FORWARD_EXTRA_MILLI + FORWARD_EXTRA_MILLI,
                 ReflectionTestUtils.getField(result, "timeoutValue"));
-        Mockito.verifyNoInteractions(clusterService, shardService, metaCache, monitorManager, monitorService);
+        Mockito.verifyNoInteractions(clusterService, metaCache, monitorManager, monitorService);
     }
 
     @Test
@@ -441,6 +493,29 @@ public class BeaconRouteControllerTest extends AbstractConsoleTest {
         Mockito.verifyNoInteractions(consoleServiceManager);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    public void localEndpointShouldSwitchWithoutDbOrRemoteConsole() {
+        // cluster and shards come from the meta cache of current idc only. ClusterService is not used: it needs DB,
+        // or on consoles without DB (e.g. FRA-AWS) the console with DB, which may be unreachable
+        mockLocalSwitchContext();
+        mockShardRedises();
+        mockBeaconRoute();
+        Map<String, HostPort> forced = Collections.singletonMap(SHARD, SLAVE);
+        Map<String, String> beaconStates = Collections.singletonMap(SHARD, "SUCCESS");
+        Mockito.when(monitorService.forceFailoverShardMasters(BEACON_SYSTEM, CLUSTER, forced, TIMEOUT_MILLI))
+                .thenReturn(new BeaconResp<>(beaconStates));
+
+        DeferredResult<RestResponse<Map<String, String>>> result = controller.switchBeaconMasterLocal(request, CLUSTER,
+                currentIdc, shardMasters(SHARD, SLAVE));
+
+        RestResponse<Map<String, String>> response = (RestResponse<Map<String, String>>) result.getResult();
+        Assert.assertEquals(RestResponse.CODE_SUCCESS, response.getCode());
+        Assert.assertEquals(beaconStates, response.getData());
+        Mockito.verify(monitorService).forceFailoverShardMasters(BEACON_SYSTEM, CLUSTER, forced, TIMEOUT_MILLI);
+        Mockito.verifyNoInteractions(clusterService, consoleServiceManager);
+    }
+
     private static Map<String, String> shardMasters(String shard, HostPort target) {
         return Collections.singletonMap(shard, target.toString());
     }
@@ -457,15 +532,23 @@ public class BeaconRouteControllerTest extends AbstractConsoleTest {
     }
 
     private void mockShardRedises() {
-        Mockito.when(clusterService.find(CLUSTER)).thenReturn(new ClusterTbl().setClusterName(CLUSTER));
-        Mockito.when(shardService.find(CLUSTER, SHARD)).thenReturn(new ShardTbl().setShardName(SHARD));
+        mockClusterInMeta();
         Mockito.when(metaCache.getRedisOfDcClusterShard(currentIdc, CLUSTER, SHARD)).thenReturn(Arrays.asList(
                 new RedisMeta().setIp(MASTER.getHost()).setPort(MASTER.getPort()),
                 new RedisMeta().setIp(SLAVE.getHost()).setPort(SLAVE.getPort()).setMaster(MASTER.toString())));
     }
 
+    // xpipe meta whose current idc has CLUSTER
+    private XpipeMeta mockClusterInMeta() {
+        DcMeta currentDc = new DcMeta(currentIdc);
+        currentDc.addCluster(new ClusterMeta(CLUSTER));
+        XpipeMeta xpipeMeta = new XpipeMeta();
+        xpipeMeta.addDc(currentDc);
+        Mockito.when(metaCache.getXpipeMeta()).thenReturn(xpipeMeta);
+        return xpipeMeta;
+    }
+
     private void mockShardBRedises() {
-        Mockito.when(shardService.find(CLUSTER, SHARD_B)).thenReturn(new ShardTbl().setShardName(SHARD_B));
         Mockito.when(metaCache.getRedisOfDcClusterShard(currentIdc, CLUSTER, SHARD_B)).thenReturn(Arrays.asList(
                 new RedisMeta().setIp(MASTER_B.getHost()).setPort(MASTER_B.getPort()),
                 new RedisMeta().setIp(SLAVE_B.getHost()).setPort(SLAVE_B.getPort()).setMaster(MASTER_B.toString())));

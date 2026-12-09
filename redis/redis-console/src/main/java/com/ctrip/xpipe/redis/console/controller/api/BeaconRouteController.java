@@ -3,8 +3,10 @@ package com.ctrip.xpipe.redis.console.controller.api;
 import com.ctrip.xpipe.api.foundation.FoundationService;
 import com.ctrip.xpipe.api.migration.auto.MonitorService;
 import com.ctrip.xpipe.api.migration.auto.data.BeaconResp;
-import com.ctrip.xpipe.redis.console.service.ShardService;
+import com.ctrip.xpipe.redis.core.beacon.BeaconSentinelMetaUtil;
+import com.ctrip.xpipe.redis.core.entity.DcMeta;
 import com.ctrip.xpipe.redis.core.entity.RedisMeta;
+import com.ctrip.xpipe.redis.core.entity.XpipeMeta;
 import com.ctrip.xpipe.redis.core.meta.MetaCache;
 import com.ctrip.xpipe.utils.StringUtil;
 import com.dianping.cat.Cat;
@@ -19,7 +21,6 @@ import com.ctrip.xpipe.redis.console.controller.AbstractConsoleController;
 import com.ctrip.xpipe.redis.console.controller.api.vo.*;
 import com.ctrip.xpipe.redis.console.migration.auto.MonitorManager;
 import com.ctrip.xpipe.redis.console.model.ClusterTbl;
-import com.ctrip.xpipe.redis.console.model.ShardTbl;
 import com.ctrip.xpipe.redis.console.notifier.SentinelBeaconClusterMonitorNotifier;
 import com.ctrip.xpipe.redis.console.service.ClusterService;
 import com.ctrip.xpipe.redis.core.beacon.BeaconRouteType;
@@ -52,9 +53,6 @@ public class BeaconRouteController extends AbstractConsoleController {
 
     @Autowired
     private ClusterService clusterService;
-
-    @Autowired
-    private ShardService shardService;
 
     @Autowired
     private MetaCache metaCache;
@@ -146,6 +144,23 @@ public class BeaconRouteController extends AbstractConsoleController {
         throw new IllegalArgumentException("invalid target of shard " + shard + ": " + target);
     }
 
+    // cluster name in the meta of current idc, matched ignoring case, null if absent
+    private String findClusterNameInCurrentIdc(String cluster) {
+        XpipeMeta xpipeMeta = metaCache.getXpipeMeta();
+        if (xpipeMeta == null) {
+            throw new IllegalStateException("xpipe meta not loaded");
+        }
+        DcMeta dcMeta = BeaconSentinelMetaUtil.findDcMeta(xpipeMeta, FoundationService.DEFAULT.getDataCenter());
+        if (dcMeta == null || dcMeta.getClusters() == null) {
+            return null;
+        }
+        String name = cluster.trim();
+        if (dcMeta.getClusters().containsKey(name)) {
+            return name;
+        }
+        return dcMeta.getClusters().keySet().stream().filter(name::equalsIgnoreCase).findFirst().orElse(null);
+    }
+
     private RestResponse<Map<String, String>> forwardMasterSwitch(String idc, String cluster,
                                                                   Map<String, String> shardMasters, String sourceIp) {
         Transaction transaction = Cat.newTransaction("Beacon.Force.Failover", "MasterSwitchForward");
@@ -186,31 +201,30 @@ public class BeaconRouteController extends AbstractConsoleController {
         try {
             Map<String, HostPort> targets = parseShardMasters(cluster, idc, shardMasters);
             transaction.addData("shardMasters", targets);
-            ClusterTbl clusterTbl = clusterService.find(cluster);
-            if (clusterTbl == null) {
-                throw new IllegalArgumentException("cluster not found: " + cluster);
+            // by the meta cache of current idc instead of ClusterService, which needs DB or, on consoles without DB,
+            // the console with DB: the switch must still work when that console is unreachable
+            String clusterName = findClusterNameInCurrentIdc(cluster);
+            if (clusterName == null) {
+                throw new IllegalArgumentException("cluster not found in idc " + idc + ": " + cluster);
             }
-            String clusterName = clusterTbl.getClusterName();
 
             Map<String, HostPort> forcedShardMasters = new LinkedHashMap<>();
             boolean allTargetsAreMaster = true;
             for (Map.Entry<String, HostPort> entry : targets.entrySet()) {
-                ShardTbl shardTbl = shardService.find(clusterName, entry.getKey());
-                if (shardTbl == null) {
-                    throw new IllegalArgumentException("shard not found: " + entry.getKey());
-                }
-                String shardName = shardTbl.getShardName();
+                String shardName = entry.getKey();
                 HostPort target = entry.getValue();
+                // checked by meta cache, ShardService always reads DB and fails on consoles without DB
                 List<RedisMeta> redises = metaCache.getRedisOfDcClusterShard(
                         FoundationService.DEFAULT.getDataCenter(), clusterName, shardName);
+                if (redises == null || redises.isEmpty()) {
+                    throw new IllegalArgumentException("shard not found: " + shardName);
+                }
                 RedisMeta currentMaster = redises.stream().filter(RedisMeta::isMaster).findFirst()
                         .orElseThrow(() -> new IllegalStateException("current master not found in shard " + shardName));
                 if (redises.stream().noneMatch(redis -> target.equals(new HostPort(redis.getIp(), redis.getPort())))) {
                     throw new IllegalArgumentException("target " + target + " is not in shard " + shardName + " of idc " + idc);
                 }
-                if (null != forcedShardMasters.put(shardName, target)) {
-                    throw new IllegalArgumentException("duplicate shard: " + shardName);
-                }
+                forcedShardMasters.put(shardName, target);
                 allTargetsAreMaster &= target.equals(new HostPort(currentMaster.getIp(), currentMaster.getPort()));
             }
             // every target is already the master in xpipe meta, no need to call beacon
