@@ -1,0 +1,26 @@
+core/src/test/java/com/ctrip/xpipe/cluster/XPipeLeaderLatchCuratorTest.java
+  s_a211dae7d0ca5f::t_209b544bc91f77 1-1053
+core/src/test/java/com/ctrip/xpipe/cluster/XPipeLeaderLatchTest.java
+  s_a211dae7d0ca5f::t_1451f8d2f3b44b 1-61,73-448
+  s_a211dae7d0ca5f::t_e94d8fecfe432f 62-72
+core/src/main/java/com/ctrip/xpipe/cluster/XPipeLeaderLatch.java
+  s_a211dae7d0ca5f::t_1fbc33feea0924 423,426-438
+  s_a211dae7d0ca5f::t_97154813e7031c 718,722-724
+  s_a211dae7d0ca5f::t_02e7f0e035506d 72-79,81-84,86-89
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.4.54-trip",
+  "base_commit_sha": "e20b57a3a3bcc041aa97214727679ffe0c95e86b",
+  "prompts": {},
+  "sessions": {
+    "s_a211dae7d0ca5f": {
+      "agent_id": {
+        "tool": "kiro-desktop",
+        "id": "sess_b680b0dd-d6e1-4ff2-8408-73d53ceb566e",
+        "model": "claude-opus-5.5"
+      },
+      "human_author": "sl_li <si_li@trip.com>"
+    }
+  }
+}
