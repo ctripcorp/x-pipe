@@ -158,6 +158,7 @@ public class BeaconRouteController extends AbstractConsoleController {
         if (dcMeta.getClusters().containsKey(name)) {
             return name;
         }
+        //filter all when CASE problem
         return dcMeta.getClusters().keySet().stream().filter(name::equalsIgnoreCase).findFirst().orElse(null);
     }
 
